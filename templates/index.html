@@ -83,7 +83,6 @@
 <section class="tools-grid" id="volno">
   <div class="panel inner">
     <h2>Požadované volno</h2>
-    <p>Volno na tento měsíc lze nahlásit do {{ leave_deadline | datum }} včetně.</p>
     {% if not settings.published and today <= settings.deadline and (staff if manager else user.user in staff) %}
     <form class="fields" action="/change" method="post">{{ hidden('leave') }}
       {% if manager %}<label>Hlídkař<select name="person">{{ staff_options() }}</select></label>{% endif %}
