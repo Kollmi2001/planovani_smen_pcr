@@ -25,10 +25,10 @@
     <form method="post" action="/change">{{ hidden('generate') }}<button {% if not settings.verified %}class="primary"{% endif %}>Generovat návrh</button></form>
     {% if status == 'Návrh' %}
       <form method="post" action="/change"
-      onsubmit="return window.confirm('Vymazat celé obsazení návrhu včetně zamčených směn?')">
-  {{ hidden('clear_draft') }}
-  <button class="warn">Vymazat návrh</button>
-</form>
+        onsubmit="return window.confirm('Vymazat celé obsazení návrhu včetně zamčených směn?')">
+        {{ hidden('clear_draft') }}
+        <button class="warn">Vymazat návrh</button>
+      </form>
 {% endif %}
     {% if status != 'Potvrzený rozpis' %}<form method="post" action="/change">{{ hidden('confirm') }}<button class="primary">Potvrdit rozpis</button></form>{% endif %}
     {% endif %}
