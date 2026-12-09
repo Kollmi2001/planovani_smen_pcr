@@ -327,6 +327,19 @@ def apply_change(db, month, action, form, user, manager):
             position = "p1" if shift["p1"] == outgoing else "p2"
             shift[position] = incoming
         save_shifts(db, [first_shift, second_shift])
+    elif action == "clear_draft":
+        if settings["status"] != DRAFT:
+            raise ValueError("Vymazat lze pouze pracovní návrh.")
+        db.execute(
+            """
+            UPDATE shifts
+            SET p1=NULL, p2=NULL, mode='normal', locked=0
+            WHERE day BETWEEN ? AND ?
+            """,
+            (month + "-01", month + "-31"),
+        )
+        db.execute("UPDATE months SET verified=NULL WHERE month=?", (month,))
+        return "Pracovní návrh tohoto měsíce byl vymazán."
     elif action == "generate":
         shifts = shifts_for(db, month)
         save_shifts(db, generate(db, month, shifts, settings["fund"]))
