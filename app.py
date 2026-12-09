@@ -58,10 +58,12 @@ def first_of(month):
         raise ValueError("Vyberte měsíc v letech 2000 až 2099.")
     return first
 
+def leave_deadline(month):
+    return str((first_of(month) - timedelta(days=1)).replace(day=15))
 
 def ensure_month(db, month):
     first = first_of(month)
-    deadline = (first - timedelta(days=1)).replace(day=10)
+    deadline = leave_deadline(month)
     db.execute("INSERT OR IGNORE INTO months(month, deadline) VALUES (?, ?)", (month, str(deadline)))
     if not db.execute("SELECT 1 FROM shifts WHERE day=?", (str(first),)).fetchone():
         db.executemany("INSERT INTO shifts(day, kind) VALUES (?, ?)",
@@ -202,6 +204,7 @@ def index(request: Request, month: str = MODEL, message: str = "", view: str = "
             "settings": settings, "label": LABEL, "modes": MODES, "holiday": holiday,
             "staff": staff_for(roster, month), "roster": roster, "rank_name": rank_name, "rank_number": rank_number, "role": ROLES.get(user["user"], "Hlídkař"),
             "people": people, "today": demo_today(), "message": message,
+            "leave_deadline": leave_deadline(month),
             "gaps": sum(s["missing"] for s in data["shifts"]) if data else 0,
             "conflicts": sum(bool(s["issues"]) for s in data["shifts"]) if data else 0,
         })
@@ -273,7 +276,7 @@ def apply_change(db, month, action, form, user, manager):
         input_day(day, month)
         if person not in staff or kind not in (*LABEL, "all"):
             raise ValueError("Neplatný hlídkař nebo časový blok.")
-        if settings["published"] or demo_today() > settings["deadline"]:
+        if settings["published"] or demo_today() > leave_deadline(month):
             raise ValueError("Hlášení volna je uzavřené. Po potvrzení změnu směny řeší plánovač.")
         if action == "leave":
             db.execute("INSERT OR IGNORE INTO leaves VALUES (?,?,?,?)", (person, day, kind, demo_today()))
