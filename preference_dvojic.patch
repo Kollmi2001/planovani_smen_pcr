@@ -1,0 +1,195 @@
+diff --git a/app.py b/app.py
+index 5f442e4..0924c18 100644
+--- a/app.py
++++ b/app.py
+@@ -1 +1,2 @@
++import hmac
+ import json
+@@ -19,2 +20,3 @@ from openpyxl.styles import Font, PatternFill
+ 
++from planner import PAIR_LABELS, pair_preference, pair_preferences
+ from planner import TEAM, LABEL, MODES, bounds, generate, holiday, people, rank_name, report, roster_for, staff_for
+@@ -115,2 +117,7 @@ def initialize():
+         );
++        CREATE TABLE IF NOT EXISTS pair_preferences (
++            first_code TEXT NOT NULL, second_code TEXT NOT NULL,
++            preference TEXT NOT NULL CHECK(preference IN ('prefer', 'avoid', 'block')),
++            PRIMARY KEY(first_code, second_code), CHECK(first_code < second_code)
++        );
+         CREATE TABLE IF NOT EXISTS sessions (
+@@ -154,2 +161,18 @@ templates.env.filters["datum"] = lambda value: date.fromisoformat(value).strftim
+ 
++def admin_password():
++    password = os.environ.get("HLIDKY_ADMIN_PASSWORD", "")
++    return password if password and password != "hlidky-demo" else ""
++
++
++def admin_signature(nonce, password):
++    return hmac.digest(password.encode(), nonce.encode(), "sha256").hex()
++
++
++def can_manage_pairs(user):
++    nonce, _, signature = user["token"].partition(".")
++    password = admin_password()
++    return (user["user"] == "admin" and bool(password)
++            and secrets.compare_digest(signature, admin_signature(nonce, password)))
++
++
+ def session(request, db):
+@@ -188,2 +211,3 @@ def index(request: Request, month: str = MODEL, message: str = "", view: str = "
+         data, status, view = view_data(db, month, settings, manager, view)
++        show_preferences = can_manage_pairs(user)
+         calendar = {}
+@@ -203,2 +227,4 @@ def index(request: Request, month: str = MODEL, message: str = "", view: str = "
+             "staff": staff_for(roster, month), "roster": roster, "rank_name": rank_name, "rank_number": rank_number, "role": ROLES.get(user["user"], "Hlídkař"),
++            "pair_settings": pair_preferences(db) if show_preferences else None,
++            "pair_labels": PAIR_LABELS,
+             "people": people, "today": demo_today(), "message": message,
+@@ -218,4 +244,8 @@ async def login(request: Request):
+             return redirect(month, "Nesprávný účet nebo heslo.")
+-        if form.get("password") != "hlidky-demo":
++        password = admin_password() if user == "admin" else ""
++        if not secrets.compare_digest(str(form.get("password", "")).encode(),
++                                      (password or "hlidky-demo").encode()):
+             return redirect(month, "Nesprávný účet nebo heslo.")
++        if password:
++            token += "." + admin_signature(token, password)
+         old = session(request, db)
+@@ -257,2 +287,7 @@ async def change(request: Request):
+                 return response
++            if action == "pair_preference":
++                if not can_manage_pairs(user):
++                    raise HTTPException(403, "Tato změna vyžaduje oprávnění administrátora.")
++                update_pair_preference(db, form)
++                return redirect(month, "Preference dvojice uložena.")
+             ensure_month(db, month)
+@@ -264,2 +299,25 @@ async def change(request: Request):
+ 
++def update_pair_preference(db, form):
++    first, second = sorted((form["first_code"], form["second_code"]))
++    preference = form["preference"]
++    roster = roster_for(db)
++    if first == second or first not in roster or second not in roster:
++        raise ValueError("Vyberte dva různé hlídkaře.")
++    if preference == "neutral":
++        db.execute("DELETE FROM pair_preferences WHERE first_code=? AND second_code=?",
++                   (first, second))
++    elif preference in PAIR_LABELS:
++        db.execute("""
++            INSERT INTO pair_preferences VALUES (?,?,?)
++            ON CONFLICT(first_code, second_code) DO UPDATE SET preference=excluded.preference
++        """, (first, second, preference))
++    else:
++        raise ValueError("Neplatná preference dvojice.")
++
++
++def check_pair(pair, preferences):
++    if pair_preference(pair, preferences) == "block":
++        raise ValueError("Toto obsazení nelze uložit. Obraťte se na administrátora.")
++
++
+ def apply_change(db, month, action, form, user, manager):
+@@ -307,2 +365,3 @@ def apply_change(db, month, action, form, user, manager):
+             raise ValueError("V režimu s dozorčím vyberte nejvýše jednoho hlídkaře.")
++        check_pair([person for person in (p1, p2) if person], pair_preferences(db))
+         db.execute("UPDATE shifts SET p1=?,p2=?,mode=?,locked=? WHERE day=? AND kind=?",
+@@ -328,2 +387,5 @@ def apply_change(db, month, action, form, user, manager):
+             shift[position] = incoming
++        preferences = pair_preferences(db)
++        for shift in (first_shift, second_shift):
++            check_pair(people(shift), preferences)
+         save_shifts(db, [first_shift, second_shift])
+@@ -345,2 +407,6 @@ def apply_change(db, month, action, form, user, manager):
+                              f"{LABEL[conflict['kind']]} · {details}. Opravte návrh nebo změnu.")
++        if action in ("confirm", "shift", "swap"):
++            preferences = pair_preferences(db)
++            for shift in data["shifts"]:
++                check_pair(people(shift), preferences)
+         publish(db, month, data)
+@@ -388,2 +454,3 @@ def update_patrol(db, month, action, form):
+     db.execute("DELETE FROM sessions WHERE user=?", (code,))
++    db.execute("DELETE FROM pair_preferences WHERE first_code=? OR second_code=?", (code, code))
+     db.execute("DELETE FROM patrol WHERE code=?", (code,))
+diff --git a/planner.py b/planner.py
+index 115356d..9ff9a46 100644
+--- a/planner.py
++++ b/planner.py
+@@ -137,2 +137,20 @@ def report(db, month, shifts):
+ 
++PAIR_LABELS = {
++    "prefer": "Preferovat", "avoid": "Raději odděleně", "block": "Nespojovat"
++}
++
++
++def pair_preferences(db):
++    return {(row["first_code"], row["second_code"]): row["preference"]
++            for row in db.execute("SELECT * FROM pair_preferences")}
++
++
++def pair_preference(pair, preferences):
++    return preferences.get(tuple(sorted(pair)))
++
++
++def preference_cost(pair, preferences):
++    return {"prefer": -1.5, "avoid": 3}.get(pair_preference(pair, preferences), 0)
++
++
+ def generate(db, month, shifts, fund):
+@@ -141,4 +159,7 @@ def generate(db, month, shifts, fund):
+     staff = staff_for(roster, month)
++    preferences = pair_preferences(db)
+     fixed = [set(people(shift)) if shift["locked"] else set() for shift in shifts]
+     training_hours = Counter(entry["person"] for entry in training if entry["start"][:7] == month)
++    if any(pair_preference(pair, preferences) == "block" for pair in fixed):
++        raise ValueError("Návrh nelze vygenerovat. Zkontrolujte zamčené směny s administrátorem.")
+     weekend = [date.fromisoformat(s["day"]).weekday() >= 5 for s in shifts]
+@@ -186,5 +207,10 @@ def generate(db, month, shifts, fund):
+                                   + rng.random() * (0.25 + attempt % 7 * 0.4))
+-            selected = min(combinations(candidates, size),
++            pairs = [pair for pair in combinations(candidates, size)
++                     if pair_preference(pair, preferences) != "block"]
++            if not pairs:
++                pairs = [(person,) for person in candidates]
++            selected = min(pairs,
+                            key=lambda pair: sum(scores[p] for p in pair)
+-                           + 0.55 * pairing_cost(pair, roster))
++                           + 0.55 * pairing_cost(pair, roster)
++                           + preference_cost(pair, preferences))
+             assignments[index].update(selected)
+@@ -208,3 +234,3 @@ def generate(db, month, shifts, fund):
+                sum((total[p]*12 - fund)**2 for p in staff),
+-               sum(pairing_cost(a, roster) for a in assignments))
++               sum(pairing_cost(a, roster) + preference_cost(a, preferences) for a in assignments))
+         if best_key is None or key < best_key:
+diff --git a/templates/index.html b/templates/index.html
+index e376388..3a71627 100644
+--- a/templates/index.html
++++ b/templates/index.html
+@@ -167,2 +167,27 @@
+ {% endif %}
++{% if pair_settings is not none %}
++<section class="panel inner" id="preference">
++  <h2>Preference dvojic</h2>
++  <form class="fields" action="/change" method="post">{{ hidden('pair_preference') }}
++    <label>První hlídkař<select name="first_code" required>
++      <option value="">Vyberte</option>
++      {% for code in roster %}<option value="{{ code }}">{{ code }}</option>{% endfor %}
++    </select></label>
++    <label>Druhý hlídkař<select name="second_code" required>
++      <option value="">Vyberte</option>
++      {% for code in roster %}<option value="{{ code }}">{{ code }}</option>{% endfor %}
++    </select></label>
++    <label>Nastavení<select name="preference">
++      {% for value, label in pair_labels.items() %}<option value="{{ value }}">{{ label }}</option>{% endfor %}
++      <option value="neutral">Zrušit nastavení</option>
++    </select></label>
++    <button>Uložit</button>
++  </form>
++  <ul class="entries">
++    {% for pair, preference in pair_settings | dictsort %}
++    <li>{{ pair[0] }} + {{ pair[1] }} · {{ pair_labels[preference] }}</li>
++    {% else %}<li>Bez nastavených preferencí.</li>{% endfor %}
++  </ul>
++</section>
++{% endif %}
+ {% if data %}
