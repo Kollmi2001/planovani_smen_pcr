@@ -1,0 +1,154 @@
+diff --git a/app.py b/app.py
+index 0924c18..130f610 100644
+--- a/app.py
++++ b/app.py
+@@ -20,3 +20,3 @@ from openpyxl.styles import Font, PatternFill
+ 
+-from planner import PAIR_LABELS, pair_preference, pair_preferences
++from planner import duty_members, PAIR_LABELS, pair_preference, pair_preferences
+ from planner import TEAM, LABEL, MODES, bounds, generate, holiday, people, rank_name, report, roster_for, staff_for
+@@ -81,3 +81,4 @@ def shifts_for(db, month):
+ def save_shifts(db, shifts):
+-    db.executemany("UPDATE shifts SET p1=:p1,p2=:p2,mode=:mode,locked=:locked WHERE day=:day AND kind=:kind", shifts)
++    db.executemany("UPDATE shifts SET p1=:p1,p2=:p2,mode=:mode,locked=:locked,pds=:pds WHERE day=:day AND kind=:kind",
++                   [dict(shift, pds=shift.get("pds")) for shift in shifts])
+ 
+@@ -127,2 +128,4 @@ def initialize():
+         db.execute("BEGIN IMMEDIATE")
++        if not any(row["name"] == "pds" for row in db.execute("PRAGMA table_info(shifts)")):
++            db.execute("ALTER TABLE shifts ADD COLUMN pds TEXT")
+         if db.execute("PRAGMA user_version").fetchone()[0] == 0:
+@@ -355,2 +358,12 @@ def apply_change(db, month, action, form, user, manager):
+         db.execute("DELETE FROM training WHERE id=? AND start LIKE ?", (int(form["id"]), month+"-%"))
++    elif action == "pds":
++        day, kind = form["day"], form["kind"]
++        input_day(day, month)
++        if kind not in LABEL:
++            raise ValueError("Neplatný blok PDS.")
++        person = form.get("pds") or None
++        roster = roster_for(db)
++        if person and (person not in staff or roster[person]["rank"] != 4):
++            raise ValueError("PDS smí sloužit pouze aktivní hlídkař s hodností 4.")
++        db.execute("UPDATE shifts SET pds=? WHERE day=? AND kind=?", (person, day, kind))
+     elif action == "shift":
+@@ -383,3 +396,3 @@ def apply_change(db, month, action, form, user, manager):
+                                           (second_shift, second_person, first_person)):
+-            if outgoing not in people(shift) or incoming in people(shift):
++            if outgoing not in people(shift) or incoming in duty_members(shift):
+                 raise ValueError("Zkontrolujte obsazení obou směn před výměnou.")
+@@ -442,3 +455,3 @@ def update_patrol(db, month, action, form):
+     references = db.execute("""
+-        SELECT 1 FROM shifts WHERE p1=? OR p2=?
++        SELECT 1 FROM shifts WHERE p1=? OR p2=? OR pds=?
+         UNION ALL SELECT 1 FROM leaves WHERE person=?
+@@ -446,3 +459,3 @@ def update_patrol(db, month, action, form):
+         LIMIT 1
+-    """, (code, code, code, code)).fetchone()
++    """, (code, code, code, code, code)).fetchone()
+     published = (json.loads(row["published"]) for row in db.execute(
+@@ -450,3 +463,3 @@ def update_patrol(db, month, action, form):
+     if references or any(any(item["person"] == code for item in data["summary"])
+-                         or any(code in people(shift) for shift in data["shifts"])
++                         or any(code in duty_members(shift) for shift in data["shifts"])
+                          for data in published):
+@@ -490,3 +503,3 @@ def export(request: Request, month: str = MODEL, view: str = ""):
+         sheet.append([status, start.date(), "Denní" if shift["kind"] == "D" else "Noční",
+-                      start, end, ", ".join(people(shift)),
++                      start, end, ", ".join(people(shift)) + (f" · PDS: {shift['pds']}" if shift.get("pds") else ""),
+                       MODES[shift["mode"]] if shift["mode"] != "normal" else "",
+diff --git a/planner.py b/planner.py
+index 9ff9a46..5befbc3 100644
+--- a/planner.py
++++ b/planner.py
+@@ -64,2 +64,6 @@ def people(shift):
+ 
++def duty_members(shift):
++    return people(shift) + ([shift["pds"]] if shift.get("pds") else [])
++
++
+ def load_inputs(db, month):
+@@ -78,2 +82,3 @@ def load_inputs(db, month):
+             shift["p1"], shift["p2"] = old["p1"], old["p2"]
++            shift["pds"] = old.get("pds")
+     leaves = [dict(row) for row in db.execute("SELECT * FROM leaves")]
+@@ -101,3 +106,3 @@ def unavailable(shift, person, active, leaves, training, boundary):
+     for item in boundary:
+-        if person in people(item):
++        if person in duty_members(item):
+             left, right = bounds(item["day"], item["kind"])
+@@ -119,3 +124,5 @@ def report(db, month, shifts):
+         day = date.fromisoformat(shift["day"])
+-        for person in staff:
++        if shift.get("pds") and (shift["pds"] in staff or roster.get(shift["pds"], {}).get("rank") != 4):
++            shift["issues"].append("Neplatné obsazení PDS")
++        for person in set(duty_members(shift)):
+             counts[person] += 1
+@@ -126,3 +133,3 @@ def report(db, month, shifts):
+                 shift["issues"].append(f"{person} · {reason}")
+-            if any(person in people(shifts[j]) for j in (index-1, index+1) if 0 <= j < len(shifts)):
++            if any(person in duty_members(shifts[j]) for j in (index-1, index+1) if 0 <= j < len(shifts)):
+                 shift["issues"].append(f"{person} · navazující dvanáctihodinová směna")
+@@ -167,3 +174,4 @@ def generate(db, month, shifts, fund):
+     for index, shift in enumerate(shifts):
+-        adjacent = set().union(*(fixed[j] for j in (index-1, index+1) if 0 <= j < len(shifts)))
++        adjacent = set().union(*(fixed[j] | ({shifts[j]["pds"]} if shifts[j]["locked"] and shifts[j].get("pds") else set())
++                                 for j in (index-1, index+1) if 0 <= j < len(shifts)))
+         available.append([p for p in staff if p not in adjacent
+@@ -240,2 +248,36 @@ def generate(db, month, shifts, fund):
+             shift["p1"], shift["p2"] = (sorted(assigned) + [None, None])[:2]
++    assign_pds(shifts, staff, roster, fund, leaves, training, boundary)
+     return shifts
++
++
++def assign_pds(shifts, staff, roster, fund, leaves, training, boundary):
++    for shift in shifts:
++        if not shift["locked"]:
++            shift["pds"] = None
++    hours = Counter()
++    for shift in shifts:
++        hours.update({person: 12 for person in duty_members(shift)})
++    for entry in training:
++        if entry["start"][:7] == shifts[0]["day"][:7]:
++            hours[entry["person"]] += 8
++    for person, day in {(entry["person"], entry["day"]) for entry in leaves
++                        if entry.get("leave_type") == "vacation"
++                        and entry["day"][:7] == shifts[0]["day"][:7]}:
++        hours[person] += 8
++
++    eligible = [person for person in staff if roster[person]["rank"] == 4]
++    order = sorted(range(len(shifts)),
++                   key=lambda i: date.fromisoformat(shifts[i]["day"]).weekday() < 5)
++    for index in order:
++        shift = shifts[index]
++        if shift["locked"] or len(people(shift)) != 2 or shift["mode"] != "normal":
++            continue
++        nearby = set().union(*(duty_members(shifts[j])
++                               for j in range(max(0, index - 1), min(len(shifts), index + 2))))
++        candidates = [person for person in eligible
++                      if hours[person] + 12 <= fund and person not in nearby
++                      and not unavailable(shift, person, staff, leaves, training, boundary)]
++        if candidates:
++            person = min(candidates, key=lambda member: (hours[member], member))
++            shift["pds"] = person
++            hours[person] += 12
+diff --git a/templates/index.html b/templates/index.html
+index 3a71627..957c7f7 100644
+--- a/templates/index.html
++++ b/templates/index.html
+@@ -65,2 +65,16 @@
+           {% if shift.missing %}<div class="warn">Chybí {{ shift.missing }} · {{ label[shift.kind] }}</div>{% endif %}
++          {% if shift.pds %}<div>PDS · {{ shift.pds }}</div>{% endif %}
++          {% if editable %}
++          <form action="/change" method="post">{{ hidden('pds') }}
++            <input type="hidden" name="day" value="{{ shift.day }}">
++            <input type="hidden" name="kind" value="{{ shift.kind }}">
++            <label>PDS <select name="pds">
++              <option value="">Bez PDS</option>
++              {% for code in staff if roster[code].rank == 4 %}
++              <option value="{{ code }}" {% if code == shift.pds %}selected{% endif %}>{{ code }}</option>
++              {% endfor %}
++            </select></label>
++            <button>Uložit PDS</button>
++          </form>
++          {% endif %}
+           {% for issue in shift.issues %}<div class="warn">{{ issue }}</div>{% endfor %}
