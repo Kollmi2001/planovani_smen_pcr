@@ -54,6 +54,13 @@
     </div>
   </div>
   {% if data %}
+  <label for="calendar-patrol-filter">Zobrazit směny</label>
+  <select id="calendar-patrol-filter">
+    <option value="">Všichni hlídkaři</option>
+    {% for code in roster %}
+    <option value="{{ code }}">{{ employee_names.get(code, code) }}</option>
+    {% endfor %}
+  </select>
   <div class="calendar-scroll">
   <div class="calendar">
     {% for day in ['Po','Út','St','Čt','Pá','So','Ne'] %}<div class="weekday">{{ day }}</div>{% endfor %}
@@ -62,7 +69,7 @@
     {% if day.month == first.month %}
       <div class="date"><span>{{ day.day }}.</span>{% if holiday(day) %}<small>Svátek</small>{% endif %}</div>
       {% for shift in calendar.get(day.isoformat(), []) %}
-        <div class="shift {{ 'day' if shift.kind == 'D' else 'night' }}{% if shift.issues or shift.missing %} problem{% endif %}">
+        <div data-calendar-members='{{ (people(shift) + ([shift.pds] if shift.pds else [])) | tojson }}' class="shift {{ 'day' if shift.kind == 'D' else 'night' }}{% if shift.issues or shift.missing %} problem{% endif %}">
           <div class="shift-main">
             <span class="shift-kind">{{ shift.kind }}</span><strong>{% for code in people(shift) %}{{ employee_names.get(code, code) }}{% if not loop.last %} + {% endif %}{% else %}Volné{% endfor %}</strong>
             {% if shift.locked %}<span title="Zamčeno" aria-label="Zamčeno">▣</span>{% endif %}
@@ -156,8 +163,6 @@
 {% if editable %}
 <section class="panel inner" id="tym">
   <h2>Správa hlídkařů</h2>
-    {% else %}<p>V evidenci nejsou žádní zaměstnanci.</p>{% endif %}
-  </div>
 
 
   <p>Číslo označuje hodnost</p>
@@ -250,4 +255,17 @@
 </dialog>
 <script src="/static/edit.js" defer></script>
 {% endif %}
+<script>
+  const patrolFilter = document.getElementById("calendar-patrol-filter");
+  if (patrolFilter) {
+    const shifts = document.querySelectorAll("#kalendar [data-calendar-members]");
+    patrolFilter.addEventListener("change", () => {
+      for (const shift of shifts) {
+        const members = JSON.parse(shift.dataset.calendarMembers);
+        const show = !patrolFilter.value || members.includes(patrolFilter.value);
+        shift.style.display = show ? "" : "none";
+      }
+    });
+  }
+</script>
 </body></html>
