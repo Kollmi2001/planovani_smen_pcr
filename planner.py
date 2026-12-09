@@ -120,7 +120,7 @@ def report(db, month, shifts):
     active = set(staff_for(roster, month))
     counts, nights, weekends = Counter(), Counter(), Counter()
     training_hours = Counter(entry["person"] for entry in training if entry["start"][:7] == month)
-         vacation_days = vacation_days_by_person(leaves, month)
+    vacation_days = vacation_days_by_person(leaves, month)
     for index, shift in enumerate(shifts):
         staff = people(shift)
         shift["missing"] = (2 if shift["mode"] == "normal" else 1) - len(staff)
@@ -150,7 +150,7 @@ def generate(db, month, shifts, fund):
     staff = staff_for(roster, month)
     fixed = [set(people(shift)) if shift["locked"] else set() for shift in shifts]
     training_hours = Counter(entry["person"] for entry in training if entry["start"][:7] == month)
-         vacation_days = vacation_days_by_person(leaves, month)
+    vacation_days = vacation_days_by_person(leaves, month)
     weekend = [date.fromisoformat(s["day"]).weekday() >= 5 for s in shifts]
     available = []
     for index, shift in enumerate(shifts):
