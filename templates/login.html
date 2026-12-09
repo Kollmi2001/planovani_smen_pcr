@@ -9,7 +9,7 @@
   {% if message %}<p role="status" class="notice">{{ message }}</p>{% endif %}
   <form action="/login" method="post" class="stack">
     <input type="hidden" name="month" value="{{ month }}">
-    <label>Ukázkový účet<select name="user"><option value="planovac">Plánovač</option><option value="admin">Administrátor</option>{% for person in team %}<option value="{{ person }}">Hlídkař {{ person }}</option>{% endfor %}</select></label>
+    <label>Ukázkový účet<select name="user"><option value="planovac">Plánovač</option><option value="admin">Administrátor</option>{% for person in team %}<option value="{{ person }}">Hlídkař {{ employee_names.get(person, person) }}</option>{% endfor %}</select></label>
     <label>Heslo<input required name="password" type="password" autocomplete="current-password"></label>
     <button class="primary">Přihlásit se</button>
   </form>

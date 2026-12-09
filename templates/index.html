@@ -5,7 +5,7 @@
 {% macro hidden(action) %}<input type="hidden" name="month" value="{{ month }}"><input type="hidden" name="csrf" value="{{ user.token }}"><input type="hidden" name="action" value="{{ action }}">{% endmacro %}
 {% macro staff_options(selected='', blank=false) %}
 {% if blank %}<option value="">Volné místo</option>{% endif %}
-{% for p in staff %}<option value="{{ p }}" {% if p == selected %}selected{% endif %}>{{ p }} · {{ rank_name(roster[p].rank) }} ({{ roster[p].rank }}){% if p == 'L' %} (výpomoc){% endif %}</option>{% endfor %}
+{% for p in staff %}<option value="{{ p }}" {% if p == selected %}selected{% endif %}>{{ employee_names.get(p, p) }} · {{ rank_name(roster[p].rank) }} ({{ roster[p].rank }}){% if p == 'L' %} (výpomoc){% endif %}</option>{% endfor %}
 {% endmacro %}
 <header class="top">
   <div class="brand"><span class="mark" aria-hidden="true">▦</span> Rozpis hlídek</div>
@@ -64,13 +64,13 @@
       {% for shift in calendar.get(day.isoformat(), []) %}
         <div class="shift {{ 'day' if shift.kind == 'D' else 'night' }}{% if shift.issues or shift.missing %} problem{% endif %}">
           <div class="shift-main">
-            <span class="shift-kind">{{ shift.kind }}</span><strong>{{ people(shift) | join(' + ') or 'Volné' }}</strong>
+            <span class="shift-kind">{{ shift.kind }}</span><strong>{% for code in people(shift) %}{{ employee_names.get(code, code) }}{% if not loop.last %} + {% endif %}{% else %}Volné{% endfor %}</strong>
             {% if shift.locked %}<span title="Zamčeno" aria-label="Zamčeno">▣</span>{% endif %}
             {% if editable %}<button type="button" class="edit" aria-label="Upravit {{ shift.day }} {{ shift.kind }}" data-shift='{{ shift | tojson }}'>Upravit</button>{% endif %}
           </div>
           {% if shift.mode != 'normal' %}<div class="exception">{{ modes[shift.mode] }}</div>{% endif %}
           {% if shift.missing %}<div class="warn">Chybí {{ shift.missing }} · {{ label[shift.kind] }}</div>{% endif %}
-          {% if shift.pds %}<div>PDS · {{ shift.pds }}</div>{% endif %}
+          {% if shift.pds %}<div>PDS · {{ employee_names.get(shift.pds, shift.pds) }}</div>{% endif %}
           {% if editable %}
           <form action="/change" method="post">{{ hidden('pds') }}
             <input type="hidden" name="day" value="{{ shift.day }}">
@@ -78,7 +78,7 @@
             <label>PDS <select name="pds">
               <option value="">Bez PDS</option>
               {% for code in staff if roster[code].rank == 4 %}
-              <option value="{{ code }}" {% if code == shift.pds %}selected{% endif %}>{{ code }}</option>
+              <option value="{{ code }}" {% if code == shift.pds %}selected{% endif %}>{{ employee_names.get(code, code) }}</option>
               {% endfor %}
             </select></label>
             <button>Uložit PDS</button>
@@ -156,31 +156,14 @@
 {% if editable %}
 <section class="panel inner" id="tym">
   <h2>Správa hlídkařů</h2>
-  <div id="zamestnanci">
-    <h3>Zaměstnanci ({{ employee_directory | length }})</h3>
-    {% if employee_directory %}
-    <div class="table-scroll">
-      <table>
-        <thead><tr><th>Kód</th><th>Jméno</th><th>Hodnost</th><th>Funkce</th></tr></thead>
-        <tbody>
-        {% for employee in employee_directory %}
-          <tr>
-            <td>{{ employee.code }}</td>
-            <td>{{ employee.name }}</td>
-            <td>{{ employee.rank }}</td>
-            <td>{{ employee.role }}</td>
-          </tr>
-        {% endfor %}
-        </tbody>
-      </table>
-    </div>
     {% else %}<p>V evidenci nejsou žádní zaměstnanci.</p>{% endif %}
   </div>
 
 
   <p>Číslo označuje hodnost</p>
   <form class="fields" action="/change" method="post">{{ hidden('add_patrol') }}
-    <label>Kód nového hlídkaře<input name="code" maxlength="12" pattern="[A-Za-z0-9][A-Za-z0-9-]{0,11}" required placeholder="M"></label>
+    <label>Jméno hlídkaře<input name="name" maxlength="80" required></label>
+    <label>Funkce<input name="role" maxlength="80"></label>
     <label>Číslo hodnosti<input type="number" name="rank" min="1" max="99" value="3" required></label>
     <button>Přidat hlídkaře</button>
   </form>
@@ -188,7 +171,7 @@
     <thead><tr><th>Hlídkař</th><th>Hodnost</th><th>Stav pro {{ month_name | lower }} {{ year }}</th><th>Správa</th></tr></thead>
     <tbody>{% for code, member in roster.items() %}
       <tr>
-        <th>{{ code }}</th>
+        <th>{{ employee_names.get(code, code) }}</th>
         <td><form class="actions" action="/change" method="post">{{ hidden('rank_patrol') }}
           <input type="hidden" name="code" value="{{ code }}">
           <input aria-label="Číslo hodnosti hlídkaře {{ code }}" type="number" name="rank" min="1" max="99" value="{{ member.rank }}" required>
@@ -221,11 +204,11 @@
   <form class="fields" action="/change" method="post">{{ hidden('pair_preference') }}
     <label>První hlídkař<select name="first_code" required>
       <option value="">Vyberte</option>
-      {% for code in roster %}<option value="{{ code }}">{{ code }}</option>{% endfor %}
+      {% for code in roster %}<option value="{{ code }}">{{ employee_names.get(code, code) }}</option>{% endfor %}
     </select></label>
     <label>Druhý hlídkař<select name="second_code" required>
       <option value="">Vyberte</option>
-      {% for code in roster %}<option value="{{ code }}">{{ code }}</option>{% endfor %}
+      {% for code in roster %}<option value="{{ code }}">{{ employee_names.get(code, code) }}</option>{% endfor %}
     </select></label>
     <label>Nastavení<select name="preference">
       {% for value, label in pair_labels.items() %}<option value="{{ value }}">{{ label }}</option>{% endfor %}
@@ -235,7 +218,7 @@
   </form>
   <ul class="entries">
     {% for pair, preference in pair_settings | dictsort %}
-    <li>{{ pair[0] }} + {{ pair[1] }} · {{ pair_labels[preference] }}</li>
+    <li>{{ employee_names.get(pair[0], pair[0]) }} + {{ employee_names.get(pair[1], pair[1]) }} · {{ pair_labels[preference] }}</li>
     {% else %}<li>Bez nastavených preferencí.</li>{% endfor %}
   </ul>
 </section>
@@ -247,7 +230,7 @@
     <thead><tr>{% for title in ['Hlídkař','Hodnost','Plánováno','Z toho výcvik','Fond','Rozdíl','Noční','Víkendové'] %}<th>{{ title }}</th>{% endfor %}</tr></thead>
     <tbody>{% for row in data.summary %}
       {% set diff = row.hours - data.fund %}
-      <tr><th>{{ row.person }}{% if row.person == 'L' %} <small>Výpomoc</small>{% endif %}</th><td>{{ row.rank }}{% if rank_number(row) %} ({{ rank_number(row) }}){% endif %}</td><td>{{ row.hours }} h</td><td>{{ row.training }} h</td><td>{{ data.fund }} h</td><td>{{ '%+d' | format(diff) if diff else '0' }} h</td><td>{{ row.nights }}</td><td>{{ row.weekends }}</td></tr>
+      <tr><th>{{ employee_names.get(row.person, row.person) }}{% if row.person == 'L' %} <small>Výpomoc</small>{% endif %}</th><td>{{ row.rank }}{% if rank_number(row) %} ({{ rank_number(row) }}){% endif %}</td><td>{{ row.hours }} h</td><td>{{ row.training }} h</td><td>{{ data.fund }} h</td><td>{{ '%+d' | format(diff) if diff else '0' }} h</td><td>{{ row.nights }}</td><td>{{ row.weekends }}</td></tr>
     {% endfor %}</tbody>
   </table></div>
 </section>

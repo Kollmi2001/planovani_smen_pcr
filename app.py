@@ -114,6 +114,10 @@ def initialize():
             id INTEGER PRIMARY KEY, person TEXT NOT NULL, start TEXT NOT NULL, end TEXT NOT NULL,
             UNIQUE(person,start,end)
         );
+        CREATE TABLE IF NOT EXISTS employees (
+            code TEXT PRIMARY KEY, name TEXT NOT NULL,
+            rank TEXT NOT NULL, role TEXT NOT NULL
+        );
         CREATE TABLE IF NOT EXISTS patrol (
             code TEXT PRIMARY KEY, rank INTEGER NOT NULL CHECK(rank BETWEEN 1 AND 99),
             start_month TEXT NOT NULL, end_month TEXT, inactive_from TEXT
@@ -204,6 +208,10 @@ def view_data(db, month, settings, manager, view):
     return snapshot(db, month, settings, shifts_for(db, month)), settings["status"], ""
 
 
+def employee_names(db):
+    return dict(db.execute("SELECT code, name FROM employees").fetchall())
+
+
 @app.get("/")
 def index(request: Request, month: str = MODEL, message: str = "", view: str = ""):
     try:
@@ -214,7 +222,7 @@ def index(request: Request, month: str = MODEL, message: str = "", view: str = "
         user = session(request, db)
         if not user:
             return templates.TemplateResponse(request=request, name="login.html",
-                                              context={"month": month, "message": message, "team": roster_for(db)})
+                                              context={"month": month, "message": message, "team": roster_for(db), "employee_names": employee_names(db)})
         ensure_month(db, month)
         settings = db.execute("SELECT * FROM months WHERE month=?", (month,)).fetchone()
         manager = user["user"] in ROLES
@@ -240,6 +248,7 @@ def index(request: Request, month: str = MODEL, message: str = "", view: str = "
             "previous": str(first-timedelta(days=1))[:7], "following": str(first.replace(day=28)+timedelta(days=4))[:7],
             "weeks": Calendar().monthdatescalendar(first.year, first.month), "first": first,
             "employee_directory": employee_directory,
+            "employee_names": employee_names(db),
             "calendar": calendar, "leaves": leaves, "training": training, "data": data, "status": status,
             "user": user, "manager": manager, "editable": manager and not view, "view": view,
             "settings": settings, "label": LABEL, "modes": MODES, "holiday": holiday,
@@ -472,6 +481,24 @@ def apply_change(db, month, action, form, user, manager):
 
 
 def update_patrol(db, month, action, form):
+    if action == "add_patrol" and "name" in form:
+        name = " ".join(form["name"].split())
+        role = form.get("role", "").strip()
+        rank = input_rank(form["rank"])
+        if not name or len(name) > 80 or len(role) > 80:
+            raise ValueError("Zadejte jméno a nejvýše 80 znaků na pole.")
+        code = "H-" + secrets.token_hex(5).upper()
+        while db.execute(
+            "SELECT code FROM patrol WHERE code=? UNION SELECT code FROM employees WHERE code=?",
+            (code, code),
+        ).fetchone():
+            code = "H-" + secrets.token_hex(5).upper()
+        db.execute("INSERT INTO patrol(code,rank,start_month) VALUES (?,?,?)",
+                   (code, rank, month))
+        db.execute("INSERT INTO employees(code,name,rank,role) VALUES (?,?,?,?)",
+                   (code, name, rank_name(rank), role))
+        return f"Hlídkař {name} přidán do týmu od {month}."
+
     code = form["code"].strip().upper()
     if not re.fullmatch(r"[A-Z0-9][A-Z0-9-]{0,11}", code):
         raise ValueError("Kód hlídkaře musí mít 1 až 12 znaků. Použijte písmena A–Z, číslice nebo pomlčku.")
@@ -507,6 +534,7 @@ def update_patrol(db, month, action, form):
         raise ValueError(f"Hlídkaře {code} eviduje rozpis, volno nebo výcvik. Pro odebrání z plánování použijte Vyřadit.")
     db.execute("DELETE FROM sessions WHERE user=?", (code,))
     db.execute("DELETE FROM pair_preferences WHERE first_code=? OR second_code=?", (code, code))
+    db.execute("DELETE FROM employees WHERE code=?", (code,))
     db.execute("DELETE FROM patrol WHERE code=?", (code,))
     return f"Hlídkař {code} trvale smazán."
 
