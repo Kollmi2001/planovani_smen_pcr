@@ -89,11 +89,19 @@
       {% if manager %}<label>Hlídkař<select name="person">{{ staff_options() }}</select></label>{% endif %}
       <label>Datum<input required type="date" name="day" value="{{ month }}-01" min="{{ month }}-01" max="{{ (weeks | sum(start=[]) | selectattr('month', 'equalto', first.month) | list | last).isoformat() }}"></label>
       <label>Časový blok<select name="kind"><option value="all">Celý den</option><option value="D">Denní</option><option value="N">Noční</option></select></label>
+      <label>Typ volna
+        <select name="leave_type">
+          <option value="request">Požadavek na volno</option>
+          <option value="vacation">Dovolená</option>
+        </select>
+      </label>
       <button>Přidat volno</button>
     </form>
     {% else %}<p>Hlášení uzavřeno. Domluvenou výměnu zapisuje plánovač nebo administrátor.</p>{% endif %}
     <ul class="entries">{% for leave in leaves %}
-      <li><span><b>{{ leave.person }}</b> · {{ leave.day | datum }} · {{ label.get(leave.kind, 'Celý den') }} <small>Hlášeno {{ leave.submitted | datum }}</small></span>
+      <li><span><b>{{ leave.person }}</b> · {{ leave.day | datum }} · {{ label.get(leave.kind, 'Celý den') }}
+        · {{ 'Dovolená' if leave.leave_type == 'vacation' else 'Požadavek na volno' }}
+        <small>Hlášeno {{ leave.submitted | datum }}</small></span>
       {% if not settings.published and today <= settings.deadline and (staff if manager else user.user in staff) %}<form action="/change" method="post">{{ hidden('remove_leave') }}{% for name in ['person','day','kind'] %}<input type="hidden" name="{{ name }}" value="{{ leave[name] }}">{% endfor %}<button>Odebrat</button></form>{% endif %}</li>
     {% else %}<li>Bez nahlášeného volna.</li>{% endfor %}</ul>
   </div>
