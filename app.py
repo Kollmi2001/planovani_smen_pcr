@@ -126,10 +126,16 @@ def initialize():
                  "2027-01" if code == "L" else None) for code in TEAM
             ])
             db.execute("PRAGMA user_version=1")
+        if db.execute("PRAGMA user_version").fetchone()[0] == 1:
+            db.execute("""
+                ALTER TABLE leaves ADD COLUMN leave_type TEXT NOT NULL
+                DEFAULT 'request' CHECK (leave_type IN ('request', 'vacation'))
+            """)
+            db.execute("PRAGMA user_version=2")
         if db.execute("SELECT 1 FROM months WHERE month=?", (MODEL,)).fetchone():
             return
         ensure_month(db, MODEL)
-        db.executemany("INSERT INTO leaves VALUES (?,?,?,?)", [
+        db.executemany("INSERT INTO leaves(person, day, kind, submitted) VALUES (?,?,?,?)", [
             ("A", "2026-12-05", "all", "2026-11-06"),
             ("E", "2026-12-12", "N", "2026-11-07"),
             ("H", "2026-12-24", "all", "2026-11-08"),
@@ -279,7 +285,18 @@ def apply_change(db, month, action, form, user, manager):
         if settings["published"] or demo_today() > leave_deadline(month):
             raise ValueError("Hlášení volna je uzavřené. Po potvrzení změnu směny řeší plánovač.")
         if action == "leave":
-            db.execute("INSERT OR IGNORE INTO leaves VALUES (?,?,?,?)", (person, day, kind, demo_today()))
+            leave_type = form.get("leave_type", "request")
+            if leave_type not in ("request", "vacation"):
+                raise ValueError("Vyberte platný typ volna.")
+            db.execute(
+                """
+                INSERT INTO leaves(person, day, kind, submitted, leave_type)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(person, day, kind) DO UPDATE SET
+                    leave_type=excluded.leave_type
+                """,
+                (person, day, kind, demo_today(), leave_type),
+            )
         else:
             db.execute("DELETE FROM leaves WHERE person=? AND day=? AND kind=?", (person, day, kind))
     elif action == "settings":
