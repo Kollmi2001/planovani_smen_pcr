@@ -1,3 +1,4 @@
+import hmac
 import json
 import os
 import re
@@ -17,6 +18,7 @@ from fastapi.templating import Jinja2Templates
 from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill
 
+from planner import PAIR_LABELS, pair_preference, pair_preferences
 from planner import TEAM, LABEL, MODES, bounds, generate, holiday, people, rank_name, report, roster_for, staff_for
 
 ROOT = Path(__file__).resolve().parent
@@ -115,6 +117,11 @@ def initialize():
             code TEXT PRIMARY KEY, rank INTEGER NOT NULL CHECK(rank BETWEEN 1 AND 99),
             start_month TEXT NOT NULL, end_month TEXT, inactive_from TEXT
         );
+        CREATE TABLE IF NOT EXISTS pair_preferences (
+            first_code TEXT NOT NULL, second_code TEXT NOT NULL,
+            preference TEXT NOT NULL CHECK(preference IN ('prefer', 'avoid', 'block')),
+            PRIMARY KEY(first_code, second_code), CHECK(first_code < second_code)
+        );
         CREATE TABLE IF NOT EXISTS sessions (
             token TEXT PRIMARY KEY, user TEXT NOT NULL
         );
@@ -160,6 +167,22 @@ templates = Jinja2Templates(directory=ROOT/"templates")
 templates.env.filters["datum"] = lambda value: date.fromisoformat(value).strftime("%d.%m.%Y")
 
 
+def admin_password():
+    password = os.environ.get("HLIDKY_ADMIN_PASSWORD", "")
+    return password if password and password != "hlidky-demo" else ""
+
+
+def admin_signature(nonce, password):
+    return hmac.digest(password.encode(), nonce.encode(), "sha256").hex()
+
+
+def can_manage_pairs(user):
+    nonce, _, signature = user["token"].partition(".")
+    password = admin_password()
+    return (user["user"] == "admin" and bool(password)
+            and secrets.compare_digest(signature, admin_signature(nonce, password)))
+
+
 def session(request, db):
     return db.execute("SELECT * FROM sessions WHERE token=?",
                       (request.cookies.get("hlidky_session", ""),)).fetchone()
@@ -194,6 +217,7 @@ def index(request: Request, month: str = MODEL, message: str = "", view: str = "
         manager = user["user"] in ROLES
         roster = roster_for(db)
         data, status, view = view_data(db, month, settings, manager, view)
+        show_preferences = can_manage_pairs(user)
         calendar = {}
         for shift in data["shifts"] if data else []:
             calendar.setdefault(shift["day"], []).append(shift)
@@ -209,6 +233,8 @@ def index(request: Request, month: str = MODEL, message: str = "", view: str = "
             "user": user, "manager": manager, "editable": manager and not view, "view": view,
             "settings": settings, "label": LABEL, "modes": MODES, "holiday": holiday,
             "staff": staff_for(roster, month), "roster": roster, "rank_name": rank_name, "rank_number": rank_number, "role": ROLES.get(user["user"], "Hlídkař"),
+            "pair_settings": pair_preferences(db) if show_preferences else None,
+            "pair_labels": PAIR_LABELS,
             "people": people, "today": demo_today(), "message": message,
             "leave_deadline": leave_deadline(month),
             "gaps": sum(s["missing"] for s in data["shifts"]) if data else 0,
@@ -225,8 +251,12 @@ async def login(request: Request):
     with database(write=True) as db:
         if user not in ROLES and not db.execute("SELECT 1 FROM patrol WHERE code=?", (user,)).fetchone():
             return redirect(month, "Nesprávný účet nebo heslo.")
-        if form.get("password") != "hlidky-demo":
+        password = admin_password() if user == "admin" else ""
+        if not secrets.compare_digest(str(form.get("password", "")).encode(),
+                                      (password or "hlidky-demo").encode()):
             return redirect(month, "Nesprávný účet nebo heslo.")
+        if password:
+            token += "." + admin_signature(token, password)
         old = session(request, db)
         if old:
             db.execute("DELETE FROM sessions WHERE token=?", (old["token"],))
@@ -264,11 +294,39 @@ async def change(request: Request):
                 response = redirect(month)
                 response.delete_cookie("hlidky_session")
                 return response
+            if action == "pair_preference":
+                if not can_manage_pairs(user):
+                    raise HTTPException(403, "Tato změna vyžaduje oprávnění administrátora.")
+                update_pair_preference(db, form)
+                return redirect(month, "Preference dvojice uložena.")
             ensure_month(db, month)
             message = apply_change(db, month, action, form, user["user"], manager)
         return redirect(month, message)
     except (ValueError, KeyError) as error:
         return redirect(month, str(error))
+
+
+def update_pair_preference(db, form):
+    first, second = sorted((form["first_code"], form["second_code"]))
+    preference = form["preference"]
+    roster = roster_for(db)
+    if first == second or first not in roster or second not in roster:
+        raise ValueError("Vyberte dva různé hlídkaře.")
+    if preference == "neutral":
+        db.execute("DELETE FROM pair_preferences WHERE first_code=? AND second_code=?",
+                   (first, second))
+    elif preference in PAIR_LABELS:
+        db.execute("""
+            INSERT INTO pair_preferences VALUES (?,?,?)
+            ON CONFLICT(first_code, second_code) DO UPDATE SET preference=excluded.preference
+        """, (first, second, preference))
+    else:
+        raise ValueError("Neplatná preference dvojice.")
+
+
+def check_pair(pair, preferences):
+    if pair_preference(pair, preferences) == "block":
+        raise ValueError("Toto obsazení nelze uložit. Obraťte se na administrátora.")
 
 
 def apply_change(db, month, action, form, user, manager):
@@ -325,6 +383,7 @@ def apply_change(db, month, action, form, user, manager):
             raise ValueError("Vyberte různé hlídkaře z týmu.")
         if mode != "normal" and p1 and p2:
             raise ValueError("V režimu s dozorčím vyberte nejvýše jednoho hlídkaře.")
+        check_pair([person for person in (p1, p2) if person], pair_preferences(db))
         db.execute("UPDATE shifts SET p1=?,p2=?,mode=?,locked=? WHERE day=? AND kind=?",
                    (p1, p2, mode, int(form.get("locked") == "1"), day, kind))
     elif action == "swap":
@@ -346,6 +405,9 @@ def apply_change(db, month, action, form, user, manager):
                 raise ValueError("Zkontrolujte obsazení obou směn před výměnou.")
             position = "p1" if shift["p1"] == outgoing else "p2"
             shift[position] = incoming
+        preferences = pair_preferences(db)
+        for shift in (first_shift, second_shift):
+            check_pair(people(shift), preferences)
         save_shifts(db, [first_shift, second_shift])
     elif action == "clear_draft":
         if settings["status"] != DRAFT:
@@ -376,6 +438,10 @@ def apply_change(db, month, action, form, user, manager):
             details = ", ".join(conflict["issues"])
             raise ValueError(f"Potvrzený rozpis musí být bez kolizí. {day} · "
                              f"{LABEL[conflict['kind']]} · {details}. Opravte návrh nebo změnu.")
+        if action in ("confirm", "shift", "swap"):
+            preferences = pair_preferences(db)
+            for shift in data["shifts"]:
+                check_pair(people(shift), preferences)
         publish(db, month, data)
     return {
         "generate": "Návrh vygenerován. Zamčené směny zůstaly zachované.",
@@ -419,6 +485,7 @@ def update_patrol(db, month, action, form):
                          for data in published):
         raise ValueError(f"Hlídkaře {code} eviduje rozpis, volno nebo výcvik. Pro odebrání z plánování použijte Vyřadit.")
     db.execute("DELETE FROM sessions WHERE user=?", (code,))
+    db.execute("DELETE FROM pair_preferences WHERE first_code=? OR second_code=?", (code, code))
     db.execute("DELETE FROM patrol WHERE code=?", (code,))
     return f"Hlídkař {code} trvale smazán."
 

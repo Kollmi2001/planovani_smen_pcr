@@ -179,6 +179,31 @@
   </table></div>
 </section>
 {% endif %}
+{% if pair_settings is not none %}
+<section class="panel inner" id="preference">
+  <h2>Preference dvojic</h2>
+  <form class="fields" action="/change" method="post">{{ hidden('pair_preference') }}
+    <label>První hlídkař<select name="first_code" required>
+      <option value="">Vyberte</option>
+      {% for code in roster %}<option value="{{ code }}">{{ code }}</option>{% endfor %}
+    </select></label>
+    <label>Druhý hlídkař<select name="second_code" required>
+      <option value="">Vyberte</option>
+      {% for code in roster %}<option value="{{ code }}">{{ code }}</option>{% endfor %}
+    </select></label>
+    <label>Nastavení<select name="preference">
+      {% for value, label in pair_labels.items() %}<option value="{{ value }}">{{ label }}</option>{% endfor %}
+      <option value="neutral">Zrušit nastavení</option>
+    </select></label>
+    <button>Uložit</button>
+  </form>
+  <ul class="entries">
+    {% for pair, preference in pair_settings | dictsort %}
+    <li>{{ pair[0] }} + {{ pair[1] }} · {{ pair_labels[preference] }}</li>
+    {% else %}<li>Bez nastavených preferencí.</li>{% endfor %}
+  </ul>
+</section>
+{% endif %}
 {% if data %}
 <section class="panel inner" id="hodiny">
   <h2>Fond hodin</h2>

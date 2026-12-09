@@ -144,12 +144,33 @@ def report(db, month, shifts):
     } for person in sorted(active | counts.keys() | training_hours.keys())]
 
 
+PAIR_LABELS = {
+    "prefer": "Preferovat", "avoid": "Raději odděleně", "block": "Nespojovat"
+}
+
+
+def pair_preferences(db):
+    return {(row["first_code"], row["second_code"]): row["preference"]
+            for row in db.execute("SELECT * FROM pair_preferences")}
+
+
+def pair_preference(pair, preferences):
+    return preferences.get(tuple(sorted(pair)))
+
+
+def preference_cost(pair, preferences):
+    return {"prefer": -1.5, "avoid": 3}.get(pair_preference(pair, preferences), 0)
+
+
 def generate(db, month, shifts, fund):
     first, last, boundary, leaves, training = load_inputs(db, month)
     roster = roster_for(db)
     staff = staff_for(roster, month)
+    preferences = pair_preferences(db)
     fixed = [set(people(shift)) if shift["locked"] else set() for shift in shifts]
     training_hours = Counter(entry["person"] for entry in training if entry["start"][:7] == month)
+    if any(pair_preference(pair, preferences) == "block" for pair in fixed):
+        raise ValueError("Návrh nelze vygenerovat. Zkontrolujte zamčené směny s administrátorem.")
     vacation_days = vacation_days_by_person(leaves, month)
     weekend = [date.fromisoformat(s["day"]).weekday() >= 5 for s in shifts]
     available = []
@@ -197,9 +218,14 @@ def generate(db, month, shifts, fund):
                                   + 0.6 * total[person] + 1.4 * max(0, total[person] - fund/12)
                                   - 1.1 * follows - 0.3 * (5 <= gap <= 10)
                                   + rng.random() * (0.25 + attempt % 7 * 0.4))
-            selected = min(combinations(candidates, size),
+            pairs = [pair for pair in combinations(candidates, size)
+                     if pair_preference(pair, preferences) != "block"]
+            if not pairs:
+                pairs = [(person,) for person in candidates]
+            selected = min(pairs,
                            key=lambda pair: sum(scores[p] for p in pair)
-                           + 0.55 * pairing_cost(pair, roster))
+                           + 0.55 * pairing_cost(pair, roster)
+                           + preference_cost(pair, preferences))
             assignments[index].update(selected)
             for person in selected:
                 total[person] += 1
@@ -219,7 +245,7 @@ def generate(db, month, shifts, fund):
                sum(night[p]**2 + wknd[p]**2 for p in staff),
                -blocks, -preferred_rest,
                sum((total[p]*12 - fund)**2 for p in staff),
-               sum(pairing_cost(a, roster) for a in assignments))
+               sum(pairing_cost(a, roster) + preference_cost(a, preferences) for a in assignments))
         if best_key is None or key < best_key:
             best_key, best = key, assignments
     for shift, assigned in zip(shifts, best):
