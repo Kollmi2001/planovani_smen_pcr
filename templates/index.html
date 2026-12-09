@@ -70,6 +70,20 @@
           </div>
           {% if shift.mode != 'normal' %}<div class="exception">{{ modes[shift.mode] }}</div>{% endif %}
           {% if shift.missing %}<div class="warn">Chybí {{ shift.missing }} · {{ label[shift.kind] }}</div>{% endif %}
+          {% if shift.pds %}<div>PDS · {{ shift.pds }}</div>{% endif %}
+          {% if editable %}
+          <form action="/change" method="post">{{ hidden('pds') }}
+            <input type="hidden" name="day" value="{{ shift.day }}">
+            <input type="hidden" name="kind" value="{{ shift.kind }}">
+            <label>PDS <select name="pds">
+              <option value="">Bez PDS</option>
+              {% for code in staff if roster[code].rank == 4 %}
+              <option value="{{ code }}" {% if code == shift.pds %}selected{% endif %}>{{ code }}</option>
+              {% endfor %}
+            </select></label>
+            <button>Uložit PDS</button>
+          </form>
+          {% endif %}
           {% for issue in shift.issues %}<div class="warn">{{ issue }}</div>{% endfor %}
         </div>
       {% endfor %}
@@ -142,6 +156,28 @@
 {% if editable %}
 <section class="panel inner" id="tym">
   <h2>Správa hlídkařů</h2>
+  <div id="zamestnanci">
+    <h3>Zaměstnanci ({{ employee_directory | length }})</h3>
+    {% if employee_directory %}
+    <div class="table-scroll">
+      <table>
+        <thead><tr><th>Kód</th><th>Jméno</th><th>Hodnost</th><th>Funkce</th></tr></thead>
+        <tbody>
+        {% for employee in employee_directory %}
+          <tr>
+            <td>{{ employee.code }}</td>
+            <td>{{ employee.name }}</td>
+            <td>{{ employee.rank }}</td>
+            <td>{{ employee.role }}</td>
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}<p>V evidenci nejsou žádní zaměstnanci.</p>{% endif %}
+  </div>
+
+
   <p>Číslo označuje hodnost</p>
   <form class="fields" action="/change" method="post">{{ hidden('add_patrol') }}
     <label>Kód nového hlídkaře<input name="code" maxlength="12" pattern="[A-Za-z0-9][A-Za-z0-9-]{0,11}" required placeholder="M"></label>

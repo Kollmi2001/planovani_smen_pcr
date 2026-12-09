@@ -62,6 +62,10 @@ def people(shift):
     return [person for person in (shift["p1"], shift["p2"]) if person]
 
 
+def duty_members(shift):
+    return people(shift) + ([shift["pds"]] if shift.get("pds") else [])
+
+
 def load_inputs(db, month):
     first = date.fromisoformat(month + "-01")
     last = first.replace(day=monthrange(first.year, first.month)[1])
@@ -76,6 +80,7 @@ def load_inputs(db, month):
             old = next(s for s in snapshot["shifts"] if (s["day"], s["kind"]) ==
                        (shift["day"], shift["kind"]))
             shift["p1"], shift["p2"] = old["p1"], old["p2"]
+            shift["pds"] = old.get("pds")
     leaves = [dict(row) for row in db.execute("SELECT * FROM leaves")]
     training = [dict(row) for row in db.execute("SELECT * FROM training ORDER BY start")]
     return first, last, boundary, leaves, training
@@ -99,7 +104,7 @@ def unavailable(shift, person, active, leaves, training, boundary):
         if entry["person"] == person and start < datetime.fromisoformat(entry["end"]) and datetime.fromisoformat(entry["start"]) < end:
             return "překryv s výcvikem"
     for item in boundary:
-        if person in people(item):
+        if person in duty_members(item):
             left, right = bounds(item["day"], item["kind"])
             if start == right or end == left:
                 return "navazující směna v sousedním měsíci"
@@ -126,14 +131,16 @@ def report(db, month, shifts):
         shift["missing"] = (2 if shift["mode"] == "normal" else 1) - len(staff)
         shift["issues"] = []
         day = date.fromisoformat(shift["day"])
-        for person in staff:
+        if shift.get("pds") and (shift["pds"] in staff or roster.get(shift["pds"], {}).get("rank") != 4):
+            shift["issues"].append("Neplatné obsazení PDS")
+        for person in set(duty_members(shift)):
             counts[person] += 1
             nights[person] += shift["kind"] == "N"
             weekends[person] += day.weekday() >= 5
             reason = unavailable(shift, person, active, leaves, training, boundary)
             if reason:
                 shift["issues"].append(f"{person} · {reason}")
-            if any(person in people(shifts[j]) for j in (index-1, index+1) if 0 <= j < len(shifts)):
+            if any(person in duty_members(shifts[j]) for j in (index-1, index+1) if 0 <= j < len(shifts)):
                 shift["issues"].append(f"{person} · navazující dvanáctihodinová směna")
     return [{
         "person": person, "rank": rank_name(roster[person]["rank"]),
@@ -175,7 +182,8 @@ def generate(db, month, shifts, fund):
     weekend = [date.fromisoformat(s["day"]).weekday() >= 5 for s in shifts]
     available = []
     for index, shift in enumerate(shifts):
-        adjacent = set().union(*(fixed[j] for j in (index-1, index+1) if 0 <= j < len(shifts)))
+        adjacent = set().union(*(fixed[j] | ({shifts[j]["pds"]} if shifts[j]["locked"] and shifts[j].get("pds") else set())
+                                 for j in (index-1, index+1) if 0 <= j < len(shifts)))
         available.append([p for p in staff if p not in adjacent
                           and not unavailable(shift, p, staff, leaves, training, boundary)])
     best_key = None
@@ -213,10 +221,14 @@ def generate(db, month, shifts, fund):
                                   for offset in pattern[:-1]) and (index - pattern[-1]) % 2 == 0
                               for pattern in block)
                 gap = index - previous[-1] if previous else 0
+                if roster[person]["rank"] != 4 and (total[person] + 1) * 12 <= fund:
+                    scores_bonus = 8 + (attempt % 5) * 2
+                else:
+                    scores_bonus = 0
                 scores[person] = (2.5 * (night[person] if index % 2 else 0)
                                   + 2.5 * (wknd[person] if weekend[index] else 0)
                                   + 0.6 * total[person] + 1.4 * max(0, total[person] - fund/12)
-                                  - 1.1 * follows - 0.3 * (5 <= gap <= 10)
+                                  - scores_bonus - 1.1 * follows - 0.3 * (5 <= gap <= 10)
                                   + rng.random() * (0.25 + attempt % 7 * 0.4))
             pairs = [pair for pair in combinations(candidates, size)
                      if pair_preference(pair, preferences) != "block"]
@@ -241,14 +253,97 @@ def generate(db, month, shifts, fund):
                                    if person in assignments[i]), None)
                 if next_shift is not None and 5 <= next_shift-end <= 9:
                     preferred_rest += 1
+        candidate = [dict(shift) for shift in shifts]
+        for shift, assigned in zip(candidate, assignments):
+            if not shift["locked"]:
+                shift["p1"], shift["p2"] = (sorted(assigned) + [None, None])[:2]
+        hours = assign_pds(candidate, staff, roster, fund, leaves, training, boundary)
         key = (-sum(map(len, assignments)),
-               sum(night[p]**2 + wknd[p]**2 for p in staff),
+               -len({weekend_date for shift in candidate if shift.get("pds")
+                     if (weekend_date := pds_weekend(shift)) is not None}),
+               sum((hours[p] - fund)**2 for p in staff),
+               -len({shift["day"] for shift in candidate if shift.get("pds")
+                     and holiday(date.fromisoformat(shift["day"]))}),
+               sum(count**2 for count in Counter(
+                   person for shift in candidate if shift["kind"] == "N"
+                   for person in duty_members(shift)
+               ).values()) + sum(wknd[p]**2 for p in staff),
                -blocks, -preferred_rest,
-               sum((total[p]*12 - fund)**2 for p in staff),
                sum(pairing_cost(a, roster) + preference_cost(a, preferences) for a in assignments))
         if best_key is None or key < best_key:
-            best_key, best = key, assignments
-    for shift, assigned in zip(shifts, best):
+            best_key, best = key, candidate
+    return best
+
+
+def assign_pds(shifts, staff, roster, fund, leaves, training, boundary):
+    for shift in shifts:
         if not shift["locked"]:
-            shift["p1"], shift["p2"] = (sorted(assigned) + [None, None])[:2]
-    return shifts
+            shift["pds"] = None
+    hours = Counter()
+    for shift in shifts:
+        hours.update({person: 12 for person in duty_members(shift)})
+    for entry in training:
+        if entry["start"][:7] == shifts[0]["day"][:7]:
+            hours[entry["person"]] += 8
+    for person, day in {(entry["person"], entry["day"]) for entry in leaves
+                        if entry.get("leave_type") == "vacation"
+                        and entry["day"][:7] == shifts[0]["day"][:7]}:
+        hours[person] += 8
+
+    eligible = [person for person in staff if roster[person]["rank"] == 4]
+    weekends = {}
+    holidays = {}
+    weekdays = []
+    for index, shift in enumerate(shifts):
+        weekend = pds_weekend(shift)
+        day = date.fromisoformat(shift["day"])
+        if holiday(day):
+            holidays.setdefault(day, []).append(index)
+        if weekend is None:
+            weekdays.append(index)
+        else:
+            weekends.setdefault(weekend, []).append(index)
+
+    def try_assign(index):
+        shift = shifts[index]
+        if (shift["locked"] or shift.get("pds")
+                or len(people(shift)) != 2 or shift["mode"] != "normal"):
+            return False
+        nearby = set().union(*(duty_members(shifts[j])
+                               for j in range(max(0, index - 1), min(len(shifts), index + 2))))
+        candidates = [person for person in eligible
+                      if hours[person] + 12 <= fund and person not in nearby
+                      and not unavailable(shift, person, staff, leaves, training, boundary)]
+        if not candidates:
+            return False
+        person = min(candidates, key=lambda member: (hours[member], member))
+        shift["pds"] = person
+        hours[person] += 12
+        return True
+
+    for indexes in weekends.values():
+        if not any(shifts[i].get("pds") for i in indexes):
+            for index in indexes:
+                if try_assign(index):
+                    break
+
+    for indexes in holidays.values():
+        if not any(shifts[i].get("pds") for i in indexes):
+            for index in indexes:
+                if try_assign(index):
+                    break
+
+    for indexes in weekends.values():
+        for index in indexes:
+            try_assign(index)
+    for index in weekdays:
+        try_assign(index)
+    return hours
+
+
+def pds_weekend(shift):
+    day = date.fromisoformat(shift["day"])
+    weekday = day.weekday()
+    if weekday < 5:
+        return None
+    return day - timedelta(days=weekday - 5)

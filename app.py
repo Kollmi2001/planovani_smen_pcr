@@ -18,7 +18,7 @@ from fastapi.templating import Jinja2Templates
 from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill
 
-from planner import PAIR_LABELS, pair_preference, pair_preferences
+from planner import duty_members, PAIR_LABELS, pair_preference, pair_preferences
 from planner import TEAM, LABEL, MODES, bounds, generate, holiday, people, rank_name, report, roster_for, staff_for
 
 ROOT = Path(__file__).resolve().parent
@@ -81,7 +81,8 @@ def shifts_for(db, month):
 
 
 def save_shifts(db, shifts):
-    db.executemany("UPDATE shifts SET p1=:p1,p2=:p2,mode=:mode,locked=:locked WHERE day=:day AND kind=:kind", shifts)
+    db.executemany("UPDATE shifts SET p1=:p1,p2=:p2,mode=:mode,locked=:locked,pds=:pds WHERE day=:day AND kind=:kind",
+                   [dict(shift, pds=shift.get("pds")) for shift in shifts])
 
 
 def snapshot(db, month, settings, shifts):
@@ -127,6 +128,8 @@ def initialize():
         );
         """)
         db.execute("BEGIN IMMEDIATE")
+        if not any(row["name"] == "pds" for row in db.execute("PRAGMA table_info(shifts)")):
+            db.execute("ALTER TABLE shifts ADD COLUMN pds TEXT")
         if db.execute("PRAGMA user_version").fetchone()[0] == 0:
             db.executemany("INSERT INTO patrol(code,rank,start_month,end_month) VALUES (?,?,?,?)", [
                 (code, 4 if code in "ABCD" else 3, "2026-11" if code == "L" else "2000-01",
@@ -218,6 +221,13 @@ def index(request: Request, month: str = MODEL, message: str = "", view: str = "
         roster = roster_for(db)
         data, status, view = view_data(db, month, settings, manager, view)
         show_preferences = can_manage_pairs(user)
+        employee_directory = []
+        if manager and db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='employees'"
+        ).fetchone():
+            employee_directory = db.execute(
+                "SELECT code, name, rank, role FROM employees ORDER BY code"
+            ).fetchall()
         calendar = {}
         for shift in data["shifts"] if data else []:
             calendar.setdefault(shift["day"], []).append(shift)
@@ -229,6 +239,7 @@ def index(request: Request, month: str = MODEL, message: str = "", view: str = "
             "month": month, "month_name": MONTHS[first.month-1].capitalize(), "year": first.year,
             "previous": str(first-timedelta(days=1))[:7], "following": str(first.replace(day=28)+timedelta(days=4))[:7],
             "weeks": Calendar().monthdatescalendar(first.year, first.month), "first": first,
+            "employee_directory": employee_directory,
             "calendar": calendar, "leaves": leaves, "training": training, "data": data, "status": status,
             "user": user, "manager": manager, "editable": manager and not view, "view": view,
             "settings": settings, "label": LABEL, "modes": MODES, "holiday": holiday,
@@ -373,6 +384,16 @@ def apply_change(db, month, action, form, user, manager):
                    (person, start.isoformat(timespec="minutes"), (start+timedelta(hours=8)).isoformat(timespec="minutes")))
     elif action == "remove_training":
         db.execute("DELETE FROM training WHERE id=? AND start LIKE ?", (int(form["id"]), month+"-%"))
+    elif action == "pds":
+        day, kind = form["day"], form["kind"]
+        input_day(day, month)
+        if kind not in LABEL:
+            raise ValueError("Neplatný blok PDS.")
+        person = form.get("pds") or None
+        roster = roster_for(db)
+        if person and (person not in staff or roster[person]["rank"] != 4):
+            raise ValueError("PDS smí sloužit pouze aktivní hlídkař s hodností 4.")
+        db.execute("UPDATE shifts SET pds=? WHERE day=? AND kind=?", (person, day, kind))
     elif action == "shift":
         day, kind, mode = form["day"], form["kind"], form["mode"]
         input_day(day, month)
@@ -401,7 +422,7 @@ def apply_change(db, month, action, form, user, manager):
             raise ValueError("Vyberte platné směny.")
         for shift, outgoing, incoming in ((first_shift, first_person, second_person),
                                           (second_shift, second_person, first_person)):
-            if outgoing not in people(shift) or incoming in people(shift):
+            if outgoing not in people(shift) or incoming in duty_members(shift):
                 raise ValueError("Zkontrolujte obsazení obou směn před výměnou.")
             position = "p1" if shift["p1"] == outgoing else "p2"
             shift[position] = incoming
@@ -415,7 +436,7 @@ def apply_change(db, month, action, form, user, manager):
         db.execute(
             """
             UPDATE shifts
-            SET p1=NULL, p2=NULL, mode='normal', locked=0
+            SET p1=NULL, p2=NULL, pds=NULL, mode='normal', locked=0
             WHERE day BETWEEN ? AND ?
             """,
             (month + "-01", month + "-31"),
@@ -473,15 +494,15 @@ def update_patrol(db, month, action, form):
         db.execute("UPDATE patrol SET inactive_from=NULL WHERE code=?", (code,))
         return f"Vyřazení hlídkaře {code} zrušeno."
     references = db.execute("""
-        SELECT 1 FROM shifts WHERE p1=? OR p2=?
+        SELECT 1 FROM shifts WHERE p1=? OR p2=? OR pds=?
         UNION ALL SELECT 1 FROM leaves WHERE person=?
         UNION ALL SELECT 1 FROM training WHERE person=?
         LIMIT 1
-    """, (code, code, code, code)).fetchone()
+    """, (code, code, code, code, code)).fetchone()
     published = (json.loads(row["published"]) for row in db.execute(
         "SELECT published FROM months WHERE published IS NOT NULL"))
     if references or any(any(item["person"] == code for item in data["summary"])
-                         or any(code in people(shift) for shift in data["shifts"])
+                         or any(code in duty_members(shift) for shift in data["shifts"])
                          for data in published):
         raise ValueError(f"Hlídkaře {code} eviduje rozpis, volno nebo výcvik. Pro odebrání z plánování použijte Vyřadit.")
     db.execute("DELETE FROM sessions WHERE user=?", (code,))
@@ -521,7 +542,7 @@ def export(request: Request, month: str = MODEL, view: str = ""):
     for shift in data["shifts"]:
         start, end = bounds(shift["day"], shift["kind"])
         sheet.append([status, start.date(), "Denní" if shift["kind"] == "D" else "Noční",
-                      start, end, ", ".join(people(shift)),
+                      start, end, ", ".join(people(shift)) + (f" · PDS: {shift['pds']}" if shift.get("pds") else ""),
                       MODES[shift["mode"]] if shift["mode"] != "normal" else "",
                       shift["missing"], "Ano" if shift["locked"] else "Ne",
                       data["verified"], "; ".join(shift["issues"])])
