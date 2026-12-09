@@ -1,0 +1,449 @@
+import json
+import os
+import re
+import secrets
+import sqlite3
+from calendar import Calendar, monthrange
+from contextlib import contextmanager, asynccontextmanager
+from datetime import date, datetime, timedelta
+from io import BytesIO
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import RedirectResponse, Response
+from fastapi.staticfiles import StaticFiles
+from fastapi.templating import Jinja2Templates
+from openpyxl import Workbook
+from openpyxl.styles import Font, PatternFill
+
+from planner import TEAM, LABEL, MODES, bounds, generate, holiday, people, rank_name, report, roster_for, staff_for
+
+ROOT = Path(__file__).resolve().parent
+DB = Path(os.environ.get("HLIDKY_DB", ROOT / "rozpis.sqlite3"))
+TZ = ZoneInfo("Europe/Prague")
+MODEL = "2026-12"
+ROLES = {"admin": "Administrátor", "planovac": "Plánovač"}
+DRAFT, FINAL = "Návrh", "Potvrzený rozpis"
+MONTHS = "leden únor březen duben květen červen červenec srpen září říjen listopad prosinec".split()
+
+
+@contextmanager
+def database(write=False):
+    db = sqlite3.connect(DB, timeout=30)
+    db.row_factory = sqlite3.Row
+    try:
+        if write:
+            db.execute("BEGIN IMMEDIATE")
+        yield db
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+    finally:
+        db.close()
+
+
+def now():
+    return datetime.now(TZ).isoformat(timespec="seconds")
+
+
+def demo_today():
+    return os.environ.get("HLIDKY_DEMO_DATE", "2026-11-09") or datetime.now(TZ).date().isoformat()
+
+
+def first_of(month):
+    first = date.fromisoformat(month + "-01")
+    if str(first)[:7] != month or not 2000 <= first.year <= 2099:
+        raise ValueError("Vyberte měsíc v letech 2000 až 2099.")
+    return first
+
+
+def ensure_month(db, month):
+    first = first_of(month)
+    deadline = (first - timedelta(days=1)).replace(day=10)
+    db.execute("INSERT OR IGNORE INTO months(month, deadline) VALUES (?, ?)", (month, str(deadline)))
+    if not db.execute("SELECT 1 FROM shifts WHERE day=?", (str(first),)).fetchone():
+        db.executemany("INSERT INTO shifts(day, kind) VALUES (?, ?)",
+                       [(str(first.replace(day=i)), kind)
+                        for i in range(1, monthrange(first.year, first.month)[1]+1)
+                        for kind in LABEL])
+
+
+def shifts_for(db, month):
+    return [dict(row) for row in db.execute(
+        "SELECT * FROM shifts WHERE day BETWEEN ? AND ? ORDER BY day, kind",
+        (month+"-01", month+"-31"))]
+
+
+def save_shifts(db, shifts):
+    db.executemany("UPDATE shifts SET p1=:p1,p2=:p2,mode=:mode,locked=:locked WHERE day=:day AND kind=:kind", shifts)
+
+
+def snapshot(db, month, settings, shifts):
+    return {"shifts": shifts, "summary": report(db, month, shifts),
+            "fund": settings["fund"], "verified": settings["verified"]}
+
+
+def publish(db, month, data):
+    db.execute("UPDATE months SET status=?,published=? WHERE month=?", (FINAL, json.dumps(data), month))
+
+
+def initialize():
+    with database() as db:
+        db.executescript("""
+        CREATE TABLE IF NOT EXISTS months (
+            month TEXT PRIMARY KEY, deadline TEXT NOT NULL, fund INTEGER NOT NULL DEFAULT 160,
+            status TEXT NOT NULL DEFAULT 'Návrh', verified TEXT, published TEXT
+        );
+        CREATE TABLE IF NOT EXISTS shifts (
+            day TEXT NOT NULL, kind TEXT NOT NULL, p1 TEXT, p2 TEXT,
+            mode TEXT NOT NULL DEFAULT 'normal', locked INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY(day,kind)
+        );
+        CREATE TABLE IF NOT EXISTS leaves (
+            person TEXT NOT NULL, day TEXT NOT NULL, kind TEXT NOT NULL, submitted TEXT NOT NULL,
+            PRIMARY KEY(person,day,kind)
+        );
+        CREATE TABLE IF NOT EXISTS training (
+            id INTEGER PRIMARY KEY, person TEXT NOT NULL, start TEXT NOT NULL, end TEXT NOT NULL,
+            UNIQUE(person,start,end)
+        );
+        CREATE TABLE IF NOT EXISTS patrol (
+            code TEXT PRIMARY KEY, rank INTEGER NOT NULL CHECK(rank BETWEEN 1 AND 99),
+            start_month TEXT NOT NULL, end_month TEXT, inactive_from TEXT
+        );
+        CREATE TABLE IF NOT EXISTS sessions (
+            token TEXT PRIMARY KEY, user TEXT NOT NULL
+        );
+        """)
+        db.execute("BEGIN IMMEDIATE")
+        if db.execute("PRAGMA user_version").fetchone()[0] == 0:
+            db.executemany("INSERT INTO patrol(code,rank,start_month,end_month) VALUES (?,?,?,?)", [
+                (code, 4 if code in "ABCD" else 3, "2026-11" if code == "L" else "2000-01",
+                 "2027-01" if code == "L" else None) for code in TEAM
+            ])
+            db.execute("PRAGMA user_version=1")
+        if db.execute("SELECT 1 FROM months WHERE month=?", (MODEL,)).fetchone():
+            return
+        ensure_month(db, MODEL)
+        db.executemany("INSERT INTO leaves VALUES (?,?,?,?)", [
+            ("A", "2026-12-05", "all", "2026-11-06"),
+            ("E", "2026-12-12", "N", "2026-11-07"),
+            ("H", "2026-12-24", "all", "2026-11-08"),
+        ])
+        db.executemany("INSERT INTO training(person,start,end) VALUES (?,?,?)", [
+            ("B", "2026-12-08T08:00", "2026-12-08T16:00"),
+            ("F", "2026-12-15T08:00", "2026-12-15T16:00"),
+        ])
+        save_shifts(db, generate(db, MODEL, shifts_for(db, MODEL), 160))
+        db.execute("UPDATE months SET verified=? WHERE month=?", (now(), MODEL))
+
+
+@asynccontextmanager
+async def lifespan(app):
+    initialize()
+    yield
+
+
+app = FastAPI(title="Rozpis hlídek", lifespan=lifespan)
+app.mount("/static", StaticFiles(directory=ROOT/"static"), name="static")
+templates = Jinja2Templates(directory=ROOT/"templates")
+templates.env.filters["datum"] = lambda value: date.fromisoformat(value).strftime("%d.%m.%Y")
+
+
+def session(request, db):
+    return db.execute("SELECT * FROM sessions WHERE token=?",
+                      (request.cookies.get("hlidky_session", ""),)).fetchone()
+
+
+def redirect(month=MODEL, message="", view=""):
+    from urllib.parse import urlencode
+    return RedirectResponse("/?" + urlencode({"month": month, "message": message, "view": view}), 303)
+
+
+def view_data(db, month, settings, manager, view):
+    if (not manager or view == "published") and settings["published"]:
+        return json.loads(settings["published"]), FINAL, "published"
+    if not manager or view == "published":
+        return None, "Čeká na potvrzení", "published"
+    return snapshot(db, month, settings, shifts_for(db, month)), settings["status"], ""
+
+
+@app.get("/")
+def index(request: Request, month: str = MODEL, message: str = "", view: str = ""):
+    try:
+        first = first_of(month)
+    except ValueError:
+        return redirect(message="Neplatný měsíc.")
+    with database(write=True) as db:
+        user = session(request, db)
+        if not user:
+            return templates.TemplateResponse(request=request, name="login.html",
+                                              context={"month": month, "message": message, "team": roster_for(db)})
+        ensure_month(db, month)
+        settings = db.execute("SELECT * FROM months WHERE month=?", (month,)).fetchone()
+        manager = user["user"] in ROLES
+        roster = roster_for(db)
+        data, status, view = view_data(db, month, settings, manager, view)
+        calendar = {}
+        for shift in data["shifts"] if data else []:
+            calendar.setdefault(shift["day"], []).append(shift)
+        leaves = [dict(row) for row in db.execute(
+            "SELECT * FROM leaves WHERE day LIKE ? AND (? OR person=?) ORDER BY day, person",
+            (month+"-%", manager, user["user"]))]
+        training = db.execute("SELECT * FROM training WHERE start LIKE ? ORDER BY start", (month+"-%",)).fetchall()
+        return templates.TemplateResponse(request=request, name="index.html", context={
+            "month": month, "month_name": MONTHS[first.month-1].capitalize(), "year": first.year,
+            "previous": str(first-timedelta(days=1))[:7], "following": str(first.replace(day=28)+timedelta(days=4))[:7],
+            "weeks": Calendar().monthdatescalendar(first.year, first.month), "first": first,
+            "calendar": calendar, "leaves": leaves, "training": training, "data": data, "status": status,
+            "user": user, "manager": manager, "editable": manager and not view, "view": view,
+            "settings": settings, "label": LABEL, "modes": MODES, "holiday": holiday,
+            "staff": staff_for(roster, month), "roster": roster, "rank_name": rank_name, "rank_number": rank_number, "role": ROLES.get(user["user"], "Hlídkař"),
+            "people": people, "today": demo_today(), "message": message,
+            "gaps": sum(s["missing"] for s in data["shifts"]) if data else 0,
+            "conflicts": sum(bool(s["issues"]) for s in data["shifts"]) if data else 0,
+        })
+
+
+@app.post("/login")
+async def login(request: Request):
+    form = await request.form()
+    user = form.get("user", "")
+    month = form.get("month", MODEL)
+    token = secrets.token_urlsafe(32)
+    with database(write=True) as db:
+        if user not in ROLES and not db.execute("SELECT 1 FROM patrol WHERE code=?", (user,)).fetchone():
+            return redirect(month, "Nesprávný účet nebo heslo.")
+        if form.get("password") != "hlidky-demo":
+            return redirect(month, "Nesprávný účet nebo heslo.")
+        old = session(request, db)
+        if old:
+            db.execute("DELETE FROM sessions WHERE token=?", (old["token"],))
+        db.execute("INSERT INTO sessions VALUES (?,?)", (token, user))
+    response = redirect(month)
+    response.set_cookie("hlidky_session", token, httponly=True, samesite="strict")
+    return response
+
+
+def input_day(value, month):
+    parsed = date.fromisoformat(value)
+    if str(parsed) != value or value[:7] != month:
+        raise ValueError("Datum musí patřit do zobrazeného měsíce.")
+    return parsed
+
+
+@app.post("/change")
+async def change(request: Request):
+    form = await request.form()
+    month = form.get("month", MODEL)
+    action = form.get("action")
+    try:
+        first_of(month)
+        with database(write=True) as db:
+            user = session(request, db)
+            if not user:
+                raise HTTPException(401, "Nejdřív se přihlaste.")
+            if not secrets.compare_digest(user["token"], form.get("csrf", "")):
+                raise HTTPException(403, "Neplatný požadavek.")
+            manager = user["user"] in ROLES
+            if action not in ("leave", "remove_leave", "logout") and not manager:
+                raise HTTPException(403, "Tato změna vyžaduje oprávnění plánovače.")
+            if action == "logout":
+                db.execute("DELETE FROM sessions WHERE token=?", (user["token"],))
+                response = redirect(month)
+                response.delete_cookie("hlidky_session")
+                return response
+            ensure_month(db, month)
+            message = apply_change(db, month, action, form, user["user"], manager)
+        return redirect(month, message)
+    except (ValueError, KeyError) as error:
+        return redirect(month, str(error))
+
+
+def apply_change(db, month, action, form, user, manager):
+    settings = db.execute("SELECT * FROM months WHERE month=?", (month,)).fetchone()
+    if action in ("add_patrol", "rank_patrol", "archive_patrol", "restore_patrol", "delete_patrol"):
+        return update_patrol(db, month, action, form)
+    staff = staff_for(roster_for(db), month)
+    if action in ("leave", "remove_leave"):
+        person = form.get("person") if manager else user
+        day, kind = form["day"], form["kind"]
+        input_day(day, month)
+        if person not in staff or kind not in (*LABEL, "all"):
+            raise ValueError("Neplatný hlídkař nebo časový blok.")
+        if settings["published"] or demo_today() > settings["deadline"]:
+            raise ValueError("Hlášení volna je uzavřené. Po potvrzení změnu směny řeší plánovač.")
+        if action == "leave":
+            db.execute("INSERT OR IGNORE INTO leaves VALUES (?,?,?,?)", (person, day, kind, demo_today()))
+        else:
+            db.execute("DELETE FROM leaves WHERE person=? AND day=? AND kind=?", (person, day, kind))
+    elif action == "settings":
+        fund = int(form["fund"])
+        deadline = str(date.fromisoformat(form["deadline"]))
+        if not 0 <= fund <= 744:
+            raise ValueError("Fond musí být v rozsahu 0 až 744 hodin.")
+        db.execute("UPDATE months SET fund=?,deadline=? WHERE month=?", (fund, deadline, month))
+    elif action == "training":
+        person = form["person"]
+        start = datetime.fromisoformat(form["start"])
+        if start.tzinfo or person not in staff:
+            raise ValueError("Neplatný hlídkař nebo čas výcviku.")
+        input_day(str(start.date()), month)
+        db.execute("INSERT OR IGNORE INTO training(person,start,end) VALUES (?,?,?)",
+                   (person, start.isoformat(timespec="minutes"), (start+timedelta(hours=8)).isoformat(timespec="minutes")))
+    elif action == "remove_training":
+        db.execute("DELETE FROM training WHERE id=? AND start LIKE ?", (int(form["id"]), month+"-%"))
+    elif action == "shift":
+        day, kind, mode = form["day"], form["kind"], form["mode"]
+        input_day(day, month)
+        p1, p2 = form.get("p1") or None, form.get("p2") or None
+        if mode not in MODES or kind not in LABEL:
+            raise ValueError("Neplatná směna nebo režim.")
+        if any(p not in staff for p in (p1, p2) if p) or (p1 and p1 == p2):
+            raise ValueError("Vyberte různé hlídkaře z týmu.")
+        if mode != "normal" and p1 and p2:
+            raise ValueError("V režimu s dozorčím vyberte nejvýše jednoho hlídkaře.")
+        db.execute("UPDATE shifts SET p1=?,p2=?,mode=?,locked=? WHERE day=? AND kind=?",
+                   (p1, p2, mode, int(form.get("locked") == "1"), day, kind))
+    elif action == "swap":
+        first_day, second_day = form["first_day"], form["second_day"]
+        input_day(first_day, month)
+        input_day(second_day, month)
+        first_kind, second_kind = form["first_kind"], form["second_kind"]
+        first_person, second_person = form["first_person"], form["second_person"]
+        first_key, second_key = (first_day, first_kind), (second_day, second_kind)
+        if first_key == second_key or first_person == second_person:
+            raise ValueError("Vyberte dvě různé směny a dva různé hlídkaře.")
+        shifts = {(s["day"], s["kind"]): s for s in shifts_for(db, month)}
+        first_shift, second_shift = shifts.get(first_key), shifts.get(second_key)
+        if not first_shift or not second_shift:
+            raise ValueError("Vyberte platné směny.")
+        for shift, outgoing, incoming in ((first_shift, first_person, second_person),
+                                          (second_shift, second_person, first_person)):
+            if outgoing not in people(shift) or incoming in people(shift):
+                raise ValueError("Zkontrolujte obsazení obou směn před výměnou.")
+            position = "p1" if shift["p1"] == outgoing else "p2"
+            shift[position] = incoming
+        save_shifts(db, [first_shift, second_shift])
+    elif action == "generate":
+        shifts = shifts_for(db, month)
+        save_shifts(db, generate(db, month, shifts, settings["fund"]))
+        db.execute("UPDATE months SET status=? WHERE month=?", (DRAFT, month))
+    elif action != "confirm":
+        raise ValueError("Neznámá změna.")
+    db.execute("UPDATE months SET verified=? WHERE month=?", (now(), month))
+    settings = db.execute("SELECT * FROM months WHERE month=?", (month,)).fetchone()
+    if action == "confirm" or settings["status"] == FINAL:
+        data = snapshot(db, month, settings, shifts_for(db, month))
+        conflict = next((s for s in data["shifts"] if s["issues"]), None)
+        if conflict:
+            day = date.fromisoformat(conflict["day"]).strftime("%d.%m.%Y")
+            details = ", ".join(conflict["issues"])
+            raise ValueError(f"Potvrzený rozpis musí být bez kolizí. {day} · "
+                             f"{LABEL[conflict['kind']]} · {details}. Opravte návrh nebo změnu.")
+        publish(db, month, data)
+    return {
+        "generate": "Návrh vygenerován. Zamčené směny zůstaly zachované.",
+        "confirm": "Rozpis potvrzen a zpřístupněn hlídkařům.",
+        "leave": "Volno uloženo.", "remove_leave": "Volno odebráno.",
+    }.get(action, "Změna uložena a rozpis znovu ověřen.")
+
+
+def update_patrol(db, month, action, form):
+    code = form["code"].strip().upper()
+    if not re.fullmatch(r"[A-Z0-9][A-Z0-9-]{0,11}", code):
+        raise ValueError("Kód hlídkaře musí mít 1 až 12 znaků. Použijte písmena A–Z, číslice nebo pomlčku.")
+    member = db.execute("SELECT * FROM patrol WHERE code=?", (code,)).fetchone()
+    if action == "add_patrol":
+        if member:
+            raise ValueError("Tento kód už používá jiný hlídkař.")
+        db.execute("INSERT INTO patrol(code,rank,start_month) VALUES (?,?,?)",
+                   (code, input_rank(form["rank"]), month))
+        return f"Hlídkař {code} přidán do týmu od {month}."
+    if not member:
+        raise ValueError("Hlídkař nebyl nalezen.")
+    if action == "rank_patrol":
+        db.execute("UPDATE patrol SET rank=? WHERE code=?", (input_rank(form["rank"]), code))
+        return f"Hodnost hlídkaře {code} uložena."
+    if action == "archive_patrol":
+        db.execute("UPDATE patrol SET inactive_from=? WHERE code=?", (month, code))
+        return f"Hlídkař {code} vyřazen z plánování od {month}. Stávající obsazení zůstalo uložené."
+    if action == "restore_patrol":
+        db.execute("UPDATE patrol SET inactive_from=NULL WHERE code=?", (code,))
+        return f"Vyřazení hlídkaře {code} zrušeno."
+    references = db.execute("""
+        SELECT 1 FROM shifts WHERE p1=? OR p2=?
+        UNION ALL SELECT 1 FROM leaves WHERE person=?
+        UNION ALL SELECT 1 FROM training WHERE person=?
+        LIMIT 1
+    """, (code, code, code, code)).fetchone()
+    published = (json.loads(row["published"]) for row in db.execute(
+        "SELECT published FROM months WHERE published IS NOT NULL"))
+    if references or any(any(item["person"] == code for item in data["summary"])
+                         or any(code in people(shift) for shift in data["shifts"])
+                         for data in published):
+        raise ValueError(f"Hlídkaře {code} eviduje rozpis, volno nebo výcvik. Pro odebrání z plánování použijte Vyřadit.")
+    db.execute("DELETE FROM sessions WHERE user=?", (code,))
+    db.execute("DELETE FROM patrol WHERE code=?", (code,))
+    return f"Hlídkař {code} trvale smazán."
+
+
+def input_rank(value):
+    rank = int(value)
+    if not 1 <= rank <= 99:
+        raise ValueError("Zadejte celé číslo hodnosti od 1 do 99.")
+    return rank
+
+
+def rank_number(row):
+    return row.get("rank_number", {"nstržm.": 3, "pprap.": 4}.get(row["rank"]))
+
+
+@app.get("/export")
+def export(request: Request, month: str = MODEL, view: str = ""):
+    with database() as db:
+        user = session(request, db)
+        if not user:
+            raise HTTPException(401, "Nejdřív se přihlaste.")
+        settings = db.execute("SELECT * FROM months WHERE month=?", (month,)).fetchone()
+        if not settings:
+            raise HTTPException(404, "Měsíc nemá rozpis.")
+        data, status, _ = view_data(db, month, settings, user["user"] in ROLES, view)
+        if not data:
+            raise HTTPException(404, "Měsíc nemá dostupný rozpis.")
+    book = Workbook()
+    sheet = book.active
+    sheet.title = "Rozpis"
+    sheet.append(["Stav", "Datum", "Směna", "Začátek", "Konec", "Obsazení", "Výjimka",
+                  "Chybí hlídkařů", "Zamčeno", "Poslední ověření", "Kolize"])
+    for shift in data["shifts"]:
+        start, end = bounds(shift["day"], shift["kind"])
+        sheet.append([status, start.date(), "Denní" if shift["kind"] == "D" else "Noční",
+                      start, end, ", ".join(people(shift)),
+                      MODES[shift["mode"]] if shift["mode"] != "normal" else "",
+                      shift["missing"], "Ano" if shift["locked"] else "Ne",
+                      data["verified"], "; ".join(shift["issues"])])
+        for column, fmt in ((2, "dd.mm.yyyy"), (4, "dd.mm.yyyy hh:mm"), (5, "dd.mm.yyyy hh:mm")):
+            sheet.cell(sheet.max_row, column).number_format = fmt
+    hours = book.create_sheet("Souhrn hodin")
+    hours.append(["Hlídkař", "Hodnost", "Plánováno [h]", "Výcvik z toho [h]", "Fond [h]", "Rozdíl [h]", "Noční", "Víkendové", "Číslo hodnosti"])
+    for row in data["summary"]:
+        hours.append([row["person"], row["rank"], row["hours"], row["training"], data["fund"],
+                      row["hours"]-data["fund"], row["nights"], row["weekends"],
+                      rank_number(row)])
+        hours.cell(hours.max_row, 6).number_format = "+0;-0;0"
+    from openpyxl.utils import get_column_letter
+    for tab, widths in ((sheet, (22, 14, 12, 21, 21, 15, 34, 18, 12, 30, 45)),
+                        (hours, (14, 14, 18, 20, 12, 14, 12, 15, 17))):
+        tab.freeze_panes = "A2"
+        tab.auto_filter.ref = tab.dimensions
+        for cell, width in zip(tab[1], widths):
+            cell.font = Font(bold=True, color="FFFFFF")
+            cell.fill = PatternFill("solid", fgColor="173544")
+            tab.column_dimensions[get_column_letter(cell.column)].width = width
+    buffer = BytesIO()
+    book.save(buffer)
+    return Response(buffer.getvalue(), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": f'attachment; filename="rozpis-{month}.xlsx"'})

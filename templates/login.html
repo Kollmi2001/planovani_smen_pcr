@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="cs">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Přihlášení · Rozpis hlídek</title><link rel="stylesheet" href="/static/style.css"></head>
+<body class="login">
+<main class="login-box">
+  <div class="brand"><span class="mark" aria-hidden="true">▦</span> Rozpis hlídek</div>
+  <h1>Přihlášení</h1>
+  <p>Ukázkové účty týmu</p>
+  {% if message %}<p role="status" class="notice">{{ message }}</p>{% endif %}
+  <form action="/login" method="post" class="stack">
+    <input type="hidden" name="month" value="{{ month }}">
+    <label>Ukázkový účet<select name="user"><option value="planovac">Plánovač</option><option value="admin">Administrátor</option>{% for person in team %}<option value="{{ person }}">Hlídkař {{ person }}</option>{% endfor %}</select></label>
+    <label>Heslo<input required name="password" type="password" autocomplete="current-password"></label>
+    <button class="primary">Přihlásit se</button>
+  </form>
+  <p>Heslo pro všechny ukázkové účty je <code>hlidky-demo</code>.</p>
+</main>
+</body></html>
