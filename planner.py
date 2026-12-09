@@ -105,6 +105,14 @@ def unavailable(shift, person, active, leaves, training, boundary):
                 return "navazující směna v sousedním měsíci"
     return ""
 
+def vacation_days_by_person(leaves, month):
+    vacation_days = {
+        (entry["person"], entry["day"])
+        for entry in leaves
+        if entry.get("leave_type") == "vacation"
+        and entry["day"][:7] == month
+    }
+    return Counter(person for person, day in vacation_days)
 
 def report(db, month, shifts):
     first, last, boundary, leaves, training = load_inputs(db, month)
@@ -112,6 +120,7 @@ def report(db, month, shifts):
     active = set(staff_for(roster, month))
     counts, nights, weekends = Counter(), Counter(), Counter()
     training_hours = Counter(entry["person"] for entry in training if entry["start"][:7] == month)
+         vacation_days = vacation_days_by_person(leaves, month)
     for index, shift in enumerate(shifts):
         staff = people(shift)
         shift["missing"] = (2 if shift["mode"] == "normal" else 1) - len(staff)
@@ -129,7 +138,7 @@ def report(db, month, shifts):
     return [{
         "person": person, "rank": rank_name(roster[person]["rank"]),
         "rank_number": roster[person]["rank"],
-        "hours": counts[person] * 12 + training_hours[person] * 8,
+        "hours": counts[person] * 12 + training_hours[person] * 8 + vacation_days[person] * 8,
         "training": training_hours[person] * 8,
         "nights": nights[person], "weekends": weekends[person],
     } for person in sorted(active | counts.keys() | training_hours.keys())]
@@ -141,6 +150,7 @@ def generate(db, month, shifts, fund):
     staff = staff_for(roster, month)
     fixed = [set(people(shift)) if shift["locked"] else set() for shift in shifts]
     training_hours = Counter(entry["person"] for entry in training if entry["start"][:7] == month)
+         vacation_days = vacation_days_by_person(leaves, month)
     weekend = [date.fromisoformat(s["day"]).weekday() >= 5 for s in shifts]
     available = []
     for index, shift in enumerate(shifts):
@@ -151,7 +161,10 @@ def generate(db, month, shifts, fund):
     for attempt in range(100):
         rng = Random(attempt)
         assignments = [selected.copy() for selected in fixed]
-        total = Counter({p: training_hours[p]*8/12 for p in staff})
+        total = Counter({
+            person: (training_hours[person] + vacation_days[person]) * 8 / 12
+            for person in staff
+        })
         night, wknd = Counter(), Counter()
         for index, selected in enumerate(fixed):
             for person in selected:
