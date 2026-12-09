@@ -83,7 +83,7 @@
 <section class="tools-grid" id="volno">
   <div class="panel inner">
     <h2>Požadované volno</h2>
-    <p>Uzávěrka {{ settings.deadline | datum }} včetně · datum hlášení v ukázce {{ today | datum }}</p>
+    <p>Volno na tento měsíc lze nahlásit do {{ leave_deadline | datum }} včetně.</p>
     {% if not settings.published and today <= settings.deadline and (staff if manager else user.user in staff) %}
     <form class="fields" action="/change" method="post">{{ hidden('leave') }}
       {% if manager %}<label>Hlídkař<select name="person">{{ staff_options() }}</select></label>{% endif %}
@@ -143,7 +143,7 @@
 {% if editable %}
 <section class="panel inner" id="tym">
   <h2>Správa hlídkařů</h2>
-  <p>Číslo 3 označuje nstržm., číslo 4 pprap. Vyřazení platí od zobrazeného měsíce.</p>
+  <p>Číslo označuje hodnost</p>
   <form class="fields" action="/change" method="post">{{ hidden('add_patrol') }}
     <label>Kód nového hlídkaře<input name="code" maxlength="12" pattern="[A-Za-z0-9][A-Za-z0-9-]{0,11}" required placeholder="M"></label>
     <label>Číslo hodnosti<input type="number" name="rank" min="1" max="99" value="3" required></label>
