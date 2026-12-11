@@ -122,7 +122,7 @@ def add_monthly_grid(book, month, data, status, db, viewer, manager):
                     cell.value = entries[0][3]
                     cell.number_format = "0.00"
                 elif entries:
-                    cell.value = "\\n".join(
+                    cell.value = "\n".join(
                         f"{item[offset]:.2f}" if isinstance(item[offset], (int, float))
                         else item[offset] or "" for item in entries
                     )
