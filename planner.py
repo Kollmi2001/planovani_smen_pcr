@@ -145,7 +145,7 @@ def report(db, month, shifts):
     return [{
         "person": person, "rank": rank_name(roster[person]["rank"]),
         "rank_number": roster[person]["rank"],
-        "hours": counts[person] * 12 + training_hours[person] * 8 + vacation_days[person] * 8,
+        "hours": counts[person] * 12 + training_hours[person] * 8 + vacation_days[person] * 7.5,
         "training": training_hours[person] * 8,
         "nights": nights[person], "weekends": weekends[person],
     } for person in sorted(active | counts.keys() | training_hours.keys())]
@@ -191,7 +191,7 @@ def generate(db, month, shifts, fund):
         rng = Random(attempt)
         assignments = [selected.copy() for selected in fixed]
         total = Counter({
-            person: (training_hours[person] + vacation_days[person]) * 8 / 12
+            person: (training_hours[person] * 8 + vacation_days[person] * 7.5) / 12
             for person in staff
         })
         night, wknd = Counter(), Counter()
@@ -288,7 +288,7 @@ def assign_pds(shifts, staff, roster, fund, leaves, training, boundary):
     for person, day in {(entry["person"], entry["day"]) for entry in leaves
                         if entry.get("leave_type") == "vacation"
                         and entry["day"][:7] == shifts[0]["day"][:7]}:
-        hours[person] += 8
+        hours[person] += 7.5
 
     eligible = [person for person in staff if roster[person]["rank"] == 4]
     weekends = {}

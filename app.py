@@ -386,7 +386,7 @@ def check_pair(pair, preferences):
 
 def apply_change(db, month, action, form, user, manager):
     leave_end = form.get("leave_end")
-    if action == "leave" and form.get("leave_type") == "vacation" and leave_end:
+    if action == "leave" and leave_end:
         input_day(form["day"], month)
         day = date.fromisoformat(form["day"])
         last = date.fromisoformat(leave_end)
@@ -395,14 +395,15 @@ def apply_change(db, month, action, form, user, manager):
 
         entry = dict(form)
         entry.pop("leave_end")
-        entry["kind"] = "all"
+        if entry.get("leave_type") == "vacation":
+            entry["kind"] = "all"
         count = (last - day).days + 1
         for offset in range(count):
             entry["day"] = (day + timedelta(days=offset)).isoformat()
             entry_month = entry["day"][:7]
             ensure_month(db, entry_month)
             apply_change(db, entry_month, action, entry, user, manager)
-        return f"Dovolená uložena: {count} dnů."
+        return f"Uloženo volna: {count} dnů."
 
     settings = db.execute("SELECT * FROM months WHERE month=?", (month,)).fetchone()
     if action in ("add_patrol", "rank_patrol", "archive_patrol", "restore_patrol", "delete_patrol"):
