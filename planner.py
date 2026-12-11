@@ -181,6 +181,51 @@ def preference_cost(pair, preferences):
     return {"prefer": -1.5, "avoid": 3}.get(pair_preference(pair, preferences), 0)
 
 
+def short_rest_after_night(shifts, index, person, members_at):
+    shift = shifts[index]
+    day = date.fromisoformat(shift["day"])
+    if shift["kind"] == "N":
+        other_index = index + 3
+        other_kind = "D"
+        other_day = day + timedelta(days=2)
+    else:
+        other_index = index - 3
+        other_kind = "N"
+        other_day = day - timedelta(days=2)
+
+    if not 0 <= other_index < len(shifts):
+        return False
+
+    other = shifts[other_index]
+    return (other["kind"] == other_kind
+            and other["day"] == other_day.isoformat()
+            and person in members_at(other_index))
+
+
+def exceeds_shift_streak(shifts, index, person, members_at):
+    shift = shifts[index]
+    kind = shift["kind"]
+    limit = 3 if kind == "D" else 2
+    day = date.fromisoformat(shift["day"])
+    count = 1
+
+    for direction in (-1, 1):
+        for distance in range(1, limit + 1):
+            neighbor = index + direction * distance * 2
+            if not 0 <= neighbor < len(shifts):
+                break
+            other = shifts[neighbor]
+            expected = day + timedelta(days=direction * distance)
+            if other["kind"] != kind or other["day"] != expected.isoformat():
+                break
+            if person not in members_at(neighbor):
+                break
+            count += 1
+            if count > limit:
+                return True
+    return False
+
+
 def generate(db, month, shifts, fund):
     first, last, boundary, leaves, training = load_inputs(db, month)
     roster = roster_for(db)
@@ -198,10 +243,32 @@ def generate(db, month, shifts, fund):
                                  for j in (index-1, index+1) if 0 <= j < len(shifts)))
         available.append([p for p in staff if p not in adjacent
                           and not unavailable(shift, p, staff, leaves, training, boundary)])
+    locked_members = [
+        set(duty_members(shift)) if shift["locked"] else set()
+        for shift in shifts
+    ]
+    for index, members in enumerate(locked_members):
+        if any(exceeds_shift_streak(shifts, index, person, locked_members.__getitem__)
+               for person in members):
+            raise ValueError(
+                "Zamčené směny překračují limit 3 denních nebo 2 nočních za sebou."
+            )
+
+    for index, members in enumerate(locked_members):
+        if any(short_rest_after_night(shifts, index, person, locked_members.__getitem__)
+               for person in members):
+            raise ValueError(
+                "Zamčené směny obsahují noční a příliš brzkou denní. Upravte zamčené směny."
+            )
+
     best_key = None
     for attempt in range(100):
         rng = Random(attempt)
         assignments = [selected.copy() for selected in fixed]
+
+        def assigned_members_at(index):
+            return assignments[index] | locked_members[index]
+
         total = Counter({
             person: (training_hours[person] * 8 + vacation_days[person] * 7.5) / 12
             for person in staff
@@ -223,7 +290,12 @@ def generate(db, month, shifts, fund):
                 continue
             adjacent = set().union(*(assignments[j] for j in (index-1, index+1)
                                      if 0 <= j < len(shifts)))
-            candidates = [p for p in available[index] if p not in adjacent]
+            candidates = [
+                p for p in available[index]
+                if p not in adjacent
+                and not exceeds_shift_streak(shifts, index, p, assigned_members_at)
+                and not short_rest_after_night(shifts, index, p, assigned_members_at)
+            ]
             size = min(len(candidates), 2 if shift["mode"] == "normal" else 1)
             scores = {}
             for person in candidates:
@@ -237,7 +309,19 @@ def generate(db, month, shifts, fund):
                     scores_bonus = 8 + (attempt % 5) * 2
                 else:
                     scores_bonus = 0
-                scores[person] = (2.5 * (night[person] if index % 2 else 0)
+                night_pair_bonus = 0
+                if shift["kind"] == "N":
+                    day = date.fromisoformat(shift["day"])
+                    paired_night = any(
+                        0 <= j < len(shifts)
+                        and shifts[j]["kind"] == "N"
+                        and abs((date.fromisoformat(shifts[j]["day"]) - day).days) == 1
+                        and person in assigned_members_at(j)
+                        for j in (index - 2, index + 2)
+                    )
+                    if paired_night:
+                        night_pair_bonus = 6
+                scores[person] = (-night_pair_bonus + 2.5 * (night[person] if index % 2 else 0)
                                   + 2.5 * (wknd[person] if weekend[index] else 0)
                                   + 0.6 * total[person] + 1.4 * max(0, total[person] - fund/12)
                                   - scores_bonus - 1.1 * follows - 0.3 * (5 <= gap <= 10)
@@ -324,7 +408,13 @@ def assign_pds(shifts, staff, roster, fund, leaves, training, boundary):
         nearby = set().union(*(duty_members(shifts[j])
                                for j in range(max(0, index - 1), min(len(shifts), index + 2))))
         candidates = [person for person in eligible
-                      if hours[person] + 12 <= fund and person not in nearby
+                      if not exceeds_shift_streak(
+                          shifts, index, person, lambda j: duty_members(shifts[j])
+                      )
+                      and not short_rest_after_night(
+                          shifts, index, person, lambda j: duty_members(shifts[j])
+                      )
+                      and hours[person] + 12 <= fund and person not in nearby
                       and not unavailable(shift, person, staff, leaves, training, boundary)]
         if not candidates:
             return False
