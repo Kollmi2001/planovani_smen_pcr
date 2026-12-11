@@ -1,15 +1,78 @@
+# Rozpis hlídek v Codespaces
+
+Příkazy spouštěj v terminálu ve složce projektu vedle `app.py`.
+
+## Spuštění webu
+
 ```bash
-# Spuštění webu
 .venv/bin/python -m uvicorn app:app --host 0.0.0.0 --port 8000
 ```
 
+V Codespaces otevři port **8000**. Běžící web zastavíš klávesami **Ctrl+C**.
+
+## Záloha před každou aktualizací rozhraní
+
+Zastav web a spusť:
+
 ```bash
-# Výpis uloženého hesla a hesla načteného v aktuálním terminálu
+backup_dir=$(mktemp -d "$HOME/rozpis-pred-upravou.XXXXXX") &&
+cp --parents app.py templates/index.html static/style.css "$backup_dir" &&
+printf 'Záloha je v: %s\n' "$backup_dir"
+```
+
+Cestu z výpisu si ulož. Před každou další aktualizací spusť stejný blok znovu. Vznikne nová záloha a ty starší zůstanou dostupné. Záloha obsahuje tři soubory rozhraní. Databáze rozpisů zůstává na svém místě.
+
+## Aktualizace rozhraní
+
+Až příkaz vypíše cestu k záloze, nahraj `uprava_rozhrani.py` vedle `app.py` a spusť:
+
+```bash
+.venv/bin/python uprava_rozhrani.py &&
+.venv/bin/python -m py_compile app.py
+```
+
+Po hlášce **Hotovo** spusť web podle návodu výše. Zkontroluj pohledy **Rozpis**, **Volno**, **Fond hodin** a **Správa** podle své role. Směnu dál upravíš ručně v kalendáři.
+
+## Návrat k předchozí verzi
+
+Zastav web přes **Ctrl+C**. Pokud chceš mít možnost vrátit i současnou verzi, nejdřív ji zazálohuj. Dostupné zálohy vypíšeš od nejnovější takto:
+
+```bash
+ls -dt -- "$HOME"/rozpis-pred-upravou.*/
+```
+
+Do prvního řádku následujícího bloku vlož skutečnou cestu k vybrané záloze. Obnova zkontroluje všechny tři soubory a potom jimi přepíše aktuální rozhraní.
+
+```bash
+backup_dir="$HOME/rozpis-pred-upravou.SEM_DOPLN_KOD"
+
+test -f "$backup_dir/app.py" &&
+test -f "$backup_dir/templates/index.html" &&
+test -f "$backup_dir/static/style.css" &&
+cp -- "$backup_dir/app.py" app.py &&
+cp -- "$backup_dir/templates/index.html" templates/index.html &&
+cp -- "$backup_dir/static/style.css" static/style.css &&
+.venv/bin/python -m py_compile app.py
+```
+
+Spusť web znovu a obnov stránku.
+
+## Kontrola hesla administrátora
+
+Oba příkazy vypíšou heslo přímo do terminálu.
+
+```bash
+# Heslo uložené pro nové terminály
 grep -n '^export HLIDKY_ADMIN_PASSWORD=' ~/.bashrc
+
+# Heslo načtené v aktuálním terminálu
 printenv HLIDKY_ADMIN_PASSWORD
 ```
 
+## Cloudflare
+
+Když web běží na portu 8000, otevři druhý terminál:
+
 ```bash
-# Cloudflare — spusť ve druhém terminálu, až web poběží
 cloudflared tunnel --url http://127.0.0.1:8000
 ```

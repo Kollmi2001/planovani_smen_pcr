@@ -2,21 +2,48 @@
 <html lang="cs">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{{ month_name }} {{ year }} · Rozpis hlídek</title><link rel="stylesheet" href="/static/style.css"></head>
 <body>
-{% macro hidden(action) %}<input type="hidden" name="month" value="{{ month }}"><input type="hidden" name="csrf" value="{{ user.token }}"><input type="hidden" name="action" value="{{ action }}">{% endmacro %}
+{% set requested_section = request.query_params.get("sekce", "rozpis") %}
+{% set sections = [("rozpis", "Rozpis"), ("volno", "Volno"), ("hodiny", "Fond hodin")] %}
+{% if editable or pair_settings is not none %}
+  {% set sections = sections + [("sprava", "Správa")] %}
+{% endif %}
+{% set section = requested_section if requested_section in sections | map(attribute=0) | list else "rozpis" %}
+{% macro section_url(key, selected_month, selected_view) -%}
+  /?month={{ selected_month | urlencode }}&amp;view={{ selected_view | urlencode }}&amp;sekce={{ key }}
+{%- endmacro %}
+
+{% macro hidden(action) %}<input type="hidden" name="sekce" value="{{ section }}"><input type="hidden" name="month" value="{{ month }}"><input type="hidden" name="csrf" value="{{ user.token }}"><input type="hidden" name="action" value="{{ action }}">{% endmacro %}
 {% macro staff_options(selected='', blank=false) %}
 {% if blank %}<option value="">Volné místo</option>{% endif %}
 {% for p in staff %}<option value="{{ p }}" {% if p == selected %}selected{% endif %}>{{ employee_names.get(p, p) }} · {{ rank_name(roster[p].rank) }} ({{ roster[p].rank }}){% if p == 'L' %} (výpomoc){% endif %}</option>{% endfor %}
 {% endmacro %}
 <header class="top">
   <div class="brand"><span class="mark" aria-hidden="true">▦</span> Rozpis hlídek</div>
-  <nav aria-label="Sekce"><a href="#kalendar">Kalendář</a>{% if editable %}<a href="#tym">Tým</a>{% endif %}<a href="#volno">Volno{% if editable %} a výcvik{% endif %}</a>{% if data %}<a href="#hodiny">Fond hodin</a>{% endif %}</nav>
+  
   <form class="account" method="post" action="/change">{{ hidden('logout') }}<span>{{ role }}</span><button>Odhlásit</button></form>
 </header>
 <main>
+<nav class="section-nav" aria-label="Pohledy rozpisu">
+  {% for key, title in sections %}
+  <a href="{{ section_url(key, month, view) }}"{% if section == key %} aria-current="page"{% endif %}>{{ title }}</a>
+  {% endfor %}
+</nav>
+
 <section class="heading" aria-labelledby="month-title">
   <div>
     <div class="context">MĚSÍČNÍ ROZPIS</div>
     <h1 id="month-title">{{ month_name }} {{ year }}</h1>
+    <div class="actions month-navigation">
+      <a class="button" aria-label="Předchozí měsíc" href="{{ section_url(section, previous, view) }}">‹</a>
+      <form class="month-form" method="get">
+        <input type="hidden" name="view" value="{{ view }}">
+        <input type="hidden" name="sekce" value="{{ section }}">
+        <input aria-label="Měsíc rozpisu" name="month" type="month" value="{{ month }}" required>
+        <button>Přejít</button>
+      </form>
+      <a class="button" aria-label="Následující měsíc" href="{{ section_url(section, following, view) }}">›</a>
+    </div>
+
     <div class="meta"><span class="badge {{ 'final' if status == 'Potvrzený rozpis' else '' }}">{{ status }}</span>{% if data and data.verified %}<span>Ověřeno {{ data.verified[:10] | datum }} v {{ data.verified[11:16] }}</span>{% endif %}</div>
   </div>
   <div class="actions">
@@ -36,6 +63,7 @@
 </section>
 {% if message %}<p class="notice" role="status">{{ message }}</p>{% endif %}
 {% if data %}
+{% if section == 'rozpis' %}
 <section class="metrics" aria-label="Souhrn měsíce">
   <div><span>Směny</span><strong>{{ data.shifts | length }}</strong><small>denní a noční</small></div>
   <div><span>Chybějící hlídkaři</span><strong class="{{ 'warn' if gaps }}">{{ gaps }}</strong><small>neobsazená místa</small></div>
@@ -43,6 +71,8 @@
   <div><span>Měsíční fond</span><strong>{{ data.fund }} <small>h</small></strong><small>na hlídkaře</small></div>
 </section>
 {% endif %}
+{% endif %}
+{% if section == 'rozpis' %}
 <section class="panel" id="kalendar">
   <div class="panel-head">
     <div><h2>Kalendář směn</h2><p><span class="key day-key"></span>Denní 07:00–19:00 <span class="key night-key"></span>Noční 19:00–07:00 (+1 den) <span class="key leave-key"></span>Volno</p></div>
@@ -53,9 +83,9 @@
       </a>
       {% endif %}
       {% if manager and settings.published %}<a class="button" href="/?month={{ month }}{% if not view %}&amp;view=published{% endif %}">{{ 'Pracovní rozpis' if view else 'Zveřejněná verze' }}</a>{% endif %}
-      <a class="button arrow" aria-label="Předchozí měsíc" href="/?month={{ previous }}&amp;view={{ view }}">‹</a>
-      <form class="month-form" method="get"><input type="hidden" name="view" value="{{ view }}"><input aria-label="Měsíc rozpisu" name="month" type="month" value="{{ month }}" required><button>Přejít</button></form>
-      <a class="button arrow" aria-label="Následující měsíc" href="/?month={{ following }}&amp;view={{ view }}">›</a>
+      
+      
+      
     </div>
   </div>
   {% if data %}
@@ -106,29 +136,12 @@
   </div></div>
   {% else %}<p class="empty">Pro tento měsíc zatím není k dispozici potvrzený rozpis.</p>{% endif %}
 </section>
-{% if editable %}
-<section class="panel inner">
-  <h2>Náhradní volno za přesčas</h2>
-  <form class="fields" action="/change" method="post">{{ hidden('overtime_add') }}
-    <label>Hlídkař<select name="person">{{ staff_options() }}</select></label>
-    <label>Začátek<input type="datetime-local" name="overtime_start" required></label>
-    <label>Počet hodin<input name="overtime_hours" inputmode="decimal" placeholder="např. 4 nebo 7,5" required></label>
-    <button>Zapsat náhradní volno</button>
-  </form>
-  <ul class="entries">{% for entry in overtime_entries %}
-    <li>
-      <span>{{ (employee_names | default({})).get(entry.person, entry.person) }}
-        · {{ entry.start[:10] | datum }} · {{ entry.start[11:] }}–{{ '24:00' if entry.end[:10] != entry.start[:10] else entry.end[11:] }}
-        · {{ entry.minutes / 60 }} h</span>
-      <form action="/change" method="post">{{ hidden('overtime_remove') }}
-        <input type="hidden" name="id" value="{{ entry.id }}"><button>Odebrat a vrátit hodiny</button>
-      </form>
-    </li>
-  {% endfor %}</ul>
-</section>
 {% endif %}
+
+{% if section in ('volno', 'sprava') %}
 <section class="tools-grid" id="volno">
-  <div class="panel inner">
+  {% if section == 'volno' %}
+<div class="panel inner">
     <h2>Požadované volno</h2>
     {% if not settings.published and today <= settings.deadline and (staff if manager else user.user in staff) %}
     <form class="fields" action="/change" method="post">{{ hidden('leave') }}
@@ -166,8 +179,10 @@
       {% else %}<li>Bez nahlášeného volna.</li>{% endfor %}
     </ul>
   </div>
+{% endif %}
   {% if editable %}
-  <div class="panel inner">
+  {% if section == 'volno' %}
+<div class="panel inner">
     <h2>Výcvik</h2><p>Výcvik trvá 8 hodin od zadaného začátku.</p>
     <form class="fields" action="/change" method="post">{{ hidden('training') }}
       <label>Hlídkař<select name="person">{{ staff_options() }}</select></label>
@@ -179,19 +194,10 @@
       <form action="/change" method="post">{{ hidden('remove_training') }}<input type="hidden" name="id" value="{{ item.id }}"><button>Odebrat</button></form></li>
     {% else %}<li>Bez výcviku.</li>{% endfor %}</ul>
   </div>
-  <div class="panel inner settings">
-    <h2>Výměna dvou směn</h2>
-    <p>Vyberte u každé směny hlídkaře, který ji předává kolegovi.</p>
-    <form class="fields" action="/change" method="post">{{ hidden('swap') }}
-      {% for id, caption in [('first', 'První'), ('second', 'Druhá')] %}
-      <label>{{ caption }} směna<input type="date" name="{{ id }}_day" value="{{ month }}-01" required></label>
-      <label>Blok<select name="{{ id }}_kind"><option value="D">Denní</option><option value="N">Noční</option></select></label>
-      <label>Hlídkař<select name="{{ id }}_person">{{ staff_options() }}</select></label>
-      {% endfor %}
-      <button>Zapsat výměnu</button>
-    </form>
-  </div>
-  <div class="panel inner settings">
+{% endif %}
+  
+  {% if section == 'sprava' %}
+<div class="panel inner settings">
     <h2>Nastavení měsíce</h2>
     <form class="fields" action="/change" method="post">{{ hidden('settings') }}
       <label>Fond [h]<input type="number" name="fund" min="0" max="744" value="{{ settings.fund }}" required></label>
@@ -199,9 +205,12 @@
       <button>Uložit nastavení</button>
     </form>
   </div>
+{% endif %}
   {% endif %}
 </section>
+{% endif %}
 {% if editable %}
+{% if section == 'sprava' %}
 <section class="panel inner" id="tym">
   <h2>Správa hlídkařů</h2>
 
@@ -211,9 +220,7 @@
     <label>Jméno hlídkaře<input name="name" maxlength="80" required></label>
     <label>Funkce<input name="role" maxlength="80"></label>
     <label>Číslo hodnosti<input type="number" name="rank" min="1" max="99" value="3" required></label>
-    <label>Počáteční zůstatek přesčasů [h]
-      <input name="overtime_hours" inputmode="decimal" value="0">
-    </label>
+    
     <button>Přidat hlídkaře</button>
   </form>
   <div class="table-scroll"><table>
@@ -231,12 +238,7 @@
           {% if member.end_month %}<small> · výpomoc do {{ member.end_month }}</small>{% endif %}
         </td>
         <td><div class="actions">
-          <form class="actions" action="/change" method="post">{{ hidden('overtime_balance') }}
-            <input type="hidden" name="person" value="{{ code }}">
-            <label>Přesčasy [h]<input name="overtime_hours" inputmode="decimal"
-                  value="{{ overtime_balances.get(code, 0) }}" required></label>
-            <button>Uložit zůstatek</button>
-          </form>
+          
           {% if member.inactive_from or code in staff %}
           <form action="/change" method="post">
             {{ hidden('restore_patrol' if member.inactive_from else 'archive_patrol') }}
@@ -253,7 +255,9 @@
   </table></div>
 </section>
 {% endif %}
+{% endif %}
 {% if pair_settings is not none %}
+{% if section == 'sprava' %}
 <section class="panel inner" id="preference">
   <h2>Preference dvojic</h2>
   <form class="fields" action="/change" method="post">{{ hidden('pair_preference') }}
@@ -278,7 +282,9 @@
   </ul>
 </section>
 {% endif %}
+{% endif %}
 {% if data %}
+{% if section == 'hodiny' %}
 <section class="panel inner" id="hodiny">
   <h2>Fond hodin</h2>
   <div class="table-scroll"><table>
@@ -289,6 +295,7 @@
     {% endfor %}</tbody>
   </table></div>
 </section>
+{% endif %}
 {% endif %}
 </main>
 {% if editable %}

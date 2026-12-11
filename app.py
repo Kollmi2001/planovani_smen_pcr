@@ -348,6 +348,18 @@ def input_day(value, month):
 @app.post("/change")
 async def change(request: Request):
     form = await request.form()
+    section = form.get("sekce", "")
+
+    def redirect_after_change(*args, **kwargs):
+        from urllib.parse import urlencode
+
+        response = redirect(*args, **kwargs)
+        if section in ("rozpis", "volno", "hodiny", "sprava"):
+            location = response.headers["location"]
+            separator = "&" if "?" in location else "?"
+            response.headers["location"] = location + separator + urlencode({"sekce": section})
+        return response
+
     month = form.get("month", MODEL)
     action = form.get("action")
     try:
@@ -363,19 +375,19 @@ async def change(request: Request):
                 raise HTTPException(403, "Tato změna vyžaduje oprávnění plánovače.")
             if action == "logout":
                 db.execute("DELETE FROM sessions WHERE token=?", (user["token"],))
-                response = redirect(month)
+                response = redirect_after_change(month)
                 response.delete_cookie("hlidky_session")
                 return response
             if action == "pair_preference":
                 if not can_manage_pairs(user):
                     raise HTTPException(403, "Tato změna vyžaduje oprávnění administrátora.")
                 update_pair_preference(db, form)
-                return redirect(month, "Preference dvojice uložena.")
+                return redirect_after_change(month, "Preference dvojice uložena.")
             ensure_month(db, month)
             message = apply_change(db, month, action, form, user["user"], manager)
-        return redirect(month, message)
+        return redirect_after_change(month, message)
     except (ValueError, KeyError) as error:
-        return redirect(month, str(error))
+        return redirect_after_change(month, str(error))
 
 
 def update_pair_preference(db, form):
