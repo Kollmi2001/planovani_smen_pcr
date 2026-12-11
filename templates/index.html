@@ -10,7 +10,7 @@
 <header class="top">
   <div class="brand"><span class="mark" aria-hidden="true">▦</span> Rozpis hlídek</div>
   <nav aria-label="Sekce"><a href="#kalendar">Kalendář</a>{% if editable %}<a href="#tym">Tým</a>{% endif %}<a href="#volno">Volno{% if editable %} a výcvik{% endif %}</a>{% if data %}<a href="#hodiny">Fond hodin</a>{% endif %}</nav>
-  <form class="account" method="post" action="/change">{{ hidden('logout') }}<span>{{ role }}{% if not manager %} {{ user.user }}{% endif %}</span><button>Odhlásit</button></form>
+  <form class="account" method="post" action="/change">{{ hidden('logout') }}<span>{{ role }}</span><button>Odhlásit</button></form>
 </header>
 <main>
 <section class="heading" aria-labelledby="month-title">
@@ -20,7 +20,7 @@
     <div class="meta"><span class="badge {{ 'final' if status == 'Potvrzený rozpis' else '' }}">{{ status }}</span>{% if data and data.verified %}<span>Ověřeno {{ data.verified[:10] | datum }} v {{ data.verified[11:16] }}</span>{% endif %}</div>
   </div>
   <div class="actions">
-    {% if data %}<a class="button" href="/export?month={{ month }}&amp;view={{ view }}">Stáhnout Excel</a>{% endif %}
+    {% if data and not (role == "Hlídková služba" and view == "draft") %}<a class="button" href="/export?month={{ month }}&amp;view={{ view }}">Stáhnout Excel</a>{% endif %}
     {% if editable %}
     <form method="post" action="/change">{{ hidden('generate') }}<button {% if not settings.verified %}class="primary"{% endif %}>Generovat návrh</button></form>
     {% if status == 'Návrh' %}
@@ -47,6 +47,11 @@
   <div class="panel-head">
     <div><h2>Kalendář směn</h2><p><span class="key day-key"></span>Denní 07:00–19:00 <span class="key night-key"></span>Noční 19:00–07:00 (+1 den) <span class="key leave-key"></span>Volno</p></div>
     <div class="actions">
+      {% if role == 'Hlídková služba' and settings.published %}
+      <a class="button" href="/?month={{ month }}&amp;view={{ 'published' if view == 'draft' else 'draft' }}">
+        {{ 'Potvrzený rozpis' if view == 'draft' else 'Předběžný rozpis' }}
+      </a>
+      {% endif %}
       {% if manager and settings.published %}<a class="button" href="/?month={{ month }}{% if not view %}&amp;view=published{% endif %}">{{ 'Pracovní rozpis' if view else 'Zveřejněná verze' }}</a>{% endif %}
       <a class="button arrow" aria-label="Předchozí měsíc" href="/?month={{ previous }}&amp;view={{ view }}">‹</a>
       <form class="month-form" method="get"><input type="hidden" name="view" value="{{ view }}"><input aria-label="Měsíc rozpisu" name="month" type="month" value="{{ month }}" required><button>Přejít</button></form>

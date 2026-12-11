@@ -192,9 +192,14 @@ def can_manage_pairs(user):
             and secrets.compare_digest(signature, admin_signature(nonce, password)))
 
 
+GUARD_ACCOUNT = "hlidkova_sluzba"
+
+
 def session(request, db):
-    return db.execute("SELECT * FROM sessions WHERE token=?",
-                      (request.cookies.get("hlidky_session", ""),)).fetchone()
+    return db.execute(
+        "SELECT * FROM sessions WHERE token=? AND user IN (?, ?, ?)",
+        (request.cookies.get("hlidky_session", ""), "admin", "planovac", GUARD_ACCOUNT),
+    ).fetchone()
 
 
 def redirect(month=MODEL, message="", view=""):
@@ -260,7 +265,15 @@ def index(request: Request, month: str = MODEL, message: str = "", view: str = "
         settings = db.execute("SELECT * FROM months WHERE month=?", (month,)).fetchone()
         manager = user["user"] in ROLES
         roster = roster_for(db)
-        data, status, view = view_data(db, month, settings, manager, view)
+        guard_preview = user["user"] == "hlidkova_sluzba" and (
+            view == "draft" or not settings["published"]
+        )
+        if guard_preview:
+            data, _, _ = view_data(db, month, settings, True, "")
+            data = dict(data, shifts=[dict(shift, issues=[]) for shift in data["shifts"]])
+            status, view = "Předběžný rozpis", "draft"
+        else:
+            data, status, view = view_data(db, month, settings, manager, view)
         show_preferences = can_manage_pairs(user)
         employee_directory = []
         if manager and db.execute(
@@ -288,7 +301,7 @@ def index(request: Request, month: str = MODEL, message: str = "", view: str = "
             "calendar": calendar, "leaves": leaves, "leave_groups": group_leave_days(leaves), "training": training, "data": data, "status": status,
             "user": user, "manager": manager, "editable": manager and not view, "view": view,
             "settings": settings, "label": LABEL, "modes": MODES, "holiday": holiday,
-            "staff": staff_for(roster, month), "roster": roster, "rank_name": rank_name, "rank_number": rank_number, "role": ROLES.get(user["user"], "Hlídkař"),
+            "staff": staff_for(roster, month), "roster": roster, "rank_name": rank_name, "rank_number": rank_number, "role": ROLES.get(user["user"], "Hlídková služba"),
             "pair_settings": pair_preferences(db) if show_preferences else None,
             "pair_labels": PAIR_LABELS,
             "people": people, "today": demo_today(),
@@ -308,7 +321,7 @@ async def login(request: Request):
     month = form.get("month", MODEL)
     token = secrets.token_urlsafe(32)
     with database(write=True) as db:
-        if user not in ROLES and not db.execute("SELECT 1 FROM patrol WHERE code=?", (user,)).fetchone():
+        if user not in ROLES and user != GUARD_ACCOUNT:
             return redirect(month, "Nesprávný účet nebo heslo.")
         password = admin_password() if user == "admin" else ""
         if not secrets.compare_digest(str(form.get("password", "")).encode(),
@@ -346,7 +359,7 @@ async def change(request: Request):
             if not secrets.compare_digest(user["token"], form.get("csrf", "")):
                 raise HTTPException(403, "Neplatný požadavek.")
             manager = user["user"] in ROLES
-            if action not in ("leave", "remove_leave", "logout") and not manager:
+            if not manager and action != "logout":
                 raise HTTPException(403, "Tato změna vyžaduje oprávnění plánovače.")
             if action == "logout":
                 db.execute("DELETE FROM sessions WHERE token=?", (user["token"],))
