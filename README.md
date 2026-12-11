@@ -1,3 +1,6 @@
+# START
+.venv/bin/python -m uvicorn app:app --host 0.0.0.0 --port 8000
+
 # Rozpis hlídek
 
 Lokální webový prototyp pro modelový prosinec 2026 a fiktivní tým A–L. FastAPI obsluhuje web, Jinja2 vykresluje stránky a SQLite ukládá změny do souboru `rozpis.sqlite3`. Při prvním spuštění aplikace založí účty, včasná volna, dvě školení a vygenerovaný návrh. První start může několik sekund trvat.
