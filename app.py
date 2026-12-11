@@ -212,6 +212,37 @@ def employee_names(db):
     return dict(db.execute("SELECT code, name FROM employees").fetchall())
 
 
+def names_in_schedule_text(value, names):
+    return re.sub(
+        r"(?<![A-Z0-9-])(?:HL-\d+|H-[A-F0-9]{10})(?![A-Z0-9-])",
+        lambda match: names.get(match.group(), match.group()),
+        value,
+    )
+
+
+def group_leave_days(leaves):
+    groups = []
+    latest = {}
+
+    for leave in sorted(leaves, key=lambda row: row["day"]):
+        leave_type = leave.get("leave_type", "request")
+        key = (leave["person"], leave["kind"], leave_type)
+        day = date.fromisoformat(leave["day"])
+        group = latest.get(key)
+        if group and day - date.fromisoformat(group["end"]) == timedelta(days=1):
+            group["end"] = leave["day"]
+            group["days"].append(leave)
+        else:
+            group = {
+                "person": leave["person"], "kind": leave["kind"],
+                "type": leave_type, "start": leave["day"], "end": leave["day"],
+                "days": [leave],
+            }
+            groups.append(group)
+            latest[key] = group
+    return groups
+
+
 @app.get("/")
 def index(request: Request, month: str = MODEL, message: str = "", view: str = ""):
     try:
@@ -243,19 +274,23 @@ def index(request: Request, month: str = MODEL, message: str = "", view: str = "
             "SELECT * FROM leaves WHERE day LIKE ? AND (? OR person=?) ORDER BY day, person",
             (month+"-%", manager, user["user"]))]
         training = db.execute("SELECT * FROM training WHERE start LIKE ? ORDER BY start", (month+"-%",)).fetchall()
+        display_names = employee_names(db)
         return templates.TemplateResponse(request=request, name="index.html", context={
             "month": month, "month_name": MONTHS[first.month-1].capitalize(), "year": first.year,
             "previous": str(first-timedelta(days=1))[:7], "following": str(first.replace(day=28)+timedelta(days=4))[:7],
             "weeks": Calendar().monthdatescalendar(first.year, first.month), "first": first,
             "employee_directory": employee_directory,
-            "employee_names": employee_names(db),
-            "calendar": calendar, "leaves": leaves, "training": training, "data": data, "status": status,
+            "employee_names": display_names,
+            "calendar": calendar, "leaves": leaves, "leave_groups": group_leave_days(leaves), "training": training, "data": data, "status": status,
             "user": user, "manager": manager, "editable": manager and not view, "view": view,
             "settings": settings, "label": LABEL, "modes": MODES, "holiday": holiday,
             "staff": staff_for(roster, month), "roster": roster, "rank_name": rank_name, "rank_number": rank_number, "role": ROLES.get(user["user"], "Hlídkař"),
             "pair_settings": pair_preferences(db) if show_preferences else None,
             "pair_labels": PAIR_LABELS,
-            "people": people, "today": demo_today(), "message": message,
+            "people": people, "today": demo_today(),
+            "message": names_in_schedule_text(message, employee_names(db)),
+            "schedule_text": lambda value: names_in_schedule_text(value, display_names),
+
             "leave_deadline": leave_deadline(month),
             "gaps": sum(s["missing"] for s in data["shifts"]) if data else 0,
             "conflicts": sum(bool(s["issues"]) for s in data["shifts"]) if data else 0,
@@ -350,6 +385,25 @@ def check_pair(pair, preferences):
 
 
 def apply_change(db, month, action, form, user, manager):
+    leave_end = form.get("leave_end")
+    if action == "leave" and form.get("leave_type") == "vacation" and leave_end:
+        input_day(form["day"], month)
+        day = date.fromisoformat(form["day"])
+        last = date.fromisoformat(leave_end)
+        if last < day:
+            raise ValueError("Konec dovolené nesmí být před začátkem.")
+
+        entry = dict(form)
+        entry.pop("leave_end")
+        entry["kind"] = "all"
+        count = (last - day).days + 1
+        for offset in range(count):
+            entry["day"] = (day + timedelta(days=offset)).isoformat()
+            entry_month = entry["day"][:7]
+            ensure_month(db, entry_month)
+            apply_change(db, entry_month, action, entry, user, manager)
+        return f"Dovolená uložena: {count} dnů."
+
     settings = db.execute("SELECT * FROM months WHERE month=?", (month,)).fetchone()
     if action in ("add_patrol", "rank_patrol", "archive_patrol", "restore_patrol", "delete_patrol"):
         return update_patrol(db, month, action, form)
@@ -562,6 +616,7 @@ def export(request: Request, month: str = MODEL, view: str = ""):
         data, status, _ = view_data(db, month, settings, user["user"] in ROLES, view)
         if not data:
             raise HTTPException(404, "Měsíc nemá dostupný rozpis.")
+        export_names = employee_names(db)
     book = Workbook()
     sheet = book.active
     sheet.title = "Rozpis"
@@ -570,10 +625,10 @@ def export(request: Request, month: str = MODEL, view: str = ""):
     for shift in data["shifts"]:
         start, end = bounds(shift["day"], shift["kind"])
         sheet.append([status, start.date(), "Denní" if shift["kind"] == "D" else "Noční",
-                      start, end, ", ".join(people(shift)) + (f" · PDS: {shift['pds']}" if shift.get("pds") else ""),
+                      start, end, ", ".join(export_names.get(code, code) for code in people(shift)) + (f" · PDS: {export_names.get(shift['pds'], shift['pds'])}" if shift.get("pds") else ""),
                       MODES[shift["mode"]] if shift["mode"] != "normal" else "",
                       shift["missing"], "Ano" if shift["locked"] else "Ne",
-                      data["verified"], "; ".join(shift["issues"])])
+                      data["verified"], "; ".join(names_in_schedule_text(issue, export_names) for issue in shift["issues"])])
         for column, fmt in ((2, "dd.mm.yyyy"), (4, "dd.mm.yyyy hh:mm"), (5, "dd.mm.yyyy hh:mm")):
             sheet.cell(sheet.max_row, column).number_format = fmt
     from export_kalendar import add_monthly_grid
@@ -582,7 +637,7 @@ def export(request: Request, month: str = MODEL, view: str = ""):
     hours = book.create_sheet("Souhrn hodin")
     hours.append(["Hlídkař", "Hodnost", "Plánováno [h]", "Výcvik z toho [h]", "Fond [h]", "Rozdíl [h]", "Noční", "Víkendové", "Číslo hodnosti"])
     for row in data["summary"]:
-        hours.append([row["person"], row["rank"], row["hours"], row["training"], data["fund"],
+        hours.append([export_names.get(row["person"], row["person"]), row["rank"], row["hours"], row["training"], data["fund"],
                       row["hours"]-data["fund"], row["nights"], row["weekends"],
                       rank_number(row)])
         hours.cell(hours.max_row, 6).number_format = "+0;-0;0"

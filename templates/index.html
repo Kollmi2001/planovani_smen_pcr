@@ -91,10 +91,10 @@
             <button>Uložit PDS</button>
           </form>
           {% endif %}
-          {% for issue in shift.issues %}<div class="warn">{{ issue }}</div>{% endfor %}
+          {% for issue in shift.issues %}<div class="warn">{{ schedule_text(issue) }}</div>{% endfor %}
         </div>
       {% endfor %}
-      {% for leave in leaves if leave.day == day.isoformat() %}<div class="leave-tag">{{ leave.person }} · {{ 'celý den' if leave.kind == 'all' else leave.kind }}</div>{% endfor %}
+      {% for leave in leaves if leave.day == day.isoformat() %}<div class="leave-tag">{{ employee_names.get(leave.person, leave.person) }} · {{ 'celý den' if leave.kind == 'all' else leave.kind }}</div>{% endfor %}
     {% endif %}
     </div>
     {% endfor %}{% endfor %}
@@ -107,7 +107,8 @@
     {% if not settings.published and today <= settings.deadline and (staff if manager else user.user in staff) %}
     <form class="fields" action="/change" method="post">{{ hidden('leave') }}
       {% if manager %}<label>Hlídkař<select name="person">{{ staff_options() }}</select></label>{% endif %}
-      <label>Datum<input required type="date" name="day" value="{{ month }}-01" min="{{ month }}-01" max="{{ (weeks | sum(start=[]) | selectattr('month', 'equalto', first.month) | list | last).isoformat() }}"></label>
+      <label>Datum od<input required type="date" name="day" value="{{ month }}-01" min="{{ month }}-01" max="{{ (weeks | sum(start=[]) | selectattr('month', 'equalto', first.month) | list | last).isoformat() }}"></label>
+      <label>Dovolená do (včetně)<input type="date" name="leave_end"></label>
       <label>Časový blok<select name="kind"><option value="all">Celý den</option><option value="D">Denní</option><option value="N">Noční</option></select></label>
       <label>Typ volna
         <select name="leave_type">
@@ -118,12 +119,26 @@
       <button>Přidat volno</button>
     </form>
     {% else %}<p>Hlášení uzavřeno. Domluvenou výměnu zapisuje plánovač nebo administrátor.</p>{% endif %}
-    <ul class="entries">{% for leave in leaves %}
-      <li><span><b>{{ leave.person }}</b> · {{ leave.day | datum }} · {{ label.get(leave.kind, 'Celý den') }}
-        · {{ 'Dovolená' if leave.leave_type == 'vacation' else 'Požadavek na volno' }}
-        <small>Hlášeno {{ leave.submitted | datum }}</small></span>
-      {% if not settings.published and today <= settings.deadline and (staff if manager else user.user in staff) %}<form action="/change" method="post">{{ hidden('remove_leave') }}{% for name in ['person','day','kind'] %}<input type="hidden" name="{{ name }}" value="{{ leave[name] }}">{% endfor %}<button>Odebrat</button></form>{% endif %}</li>
-    {% else %}<li>Bez nahlášeného volna.</li>{% endfor %}</ul>
+    <ul class="entries">
+      {% for group in leave_groups %}
+      <li>
+        <span>
+          <b>{{ (employee_names | default({})).get(group.person, group.person) }}</b>
+          · {{ group.start | datum }}{% if group.end != group.start %}–{{ group.end | datum }}{% endif %}
+          · {{ 'Dovolená' if group.type == 'vacation' else 'Požadavek na volno' }}
+          · {{ label.get(group.kind, 'Celý den') }}
+        </span>
+        {% if not settings.published and today <= settings.deadline and (staff if manager else user.user in staff) %}
+        <details>
+          <summary>Odebrat jednotlivé dny</summary>
+          {% for leave in group.days %}
+          <form action="/change" method="post">{{ hidden('remove_leave') }}{% for name in ['person','day','kind'] %}<input type="hidden" name="{{ name }}" value="{{ leave[name] }}">{% endfor %}<button>Odebrat {{ leave.day | datum }}</button></form>
+          {% endfor %}
+        </details>
+        {% endif %}
+      </li>
+      {% else %}<li>Bez nahlášeného volna.</li>{% endfor %}
+    </ul>
   </div>
   {% if editable %}
   <div class="panel inner">
@@ -134,7 +149,7 @@
       <button>Přidat výcvik</button>
     </form>
     <ul class="entries">{% for item in training %}
-      <li><span><b>{{ item.person }}</b> · {{ item.start[:10] | datum }} · {{ item.start[11:] }}–{{ item.end[11:] }}{% if item.end[:10] != item.start[:10] %} (+1 den){% endif %}</span>
+      <li><span><b>{{ employee_names.get(item.person, item.person) }}</b> · {{ item.start[:10] | datum }} · {{ item.start[11:] }}–{{ item.end[11:] }}{% if item.end[:10] != item.start[:10] %} (+1 den){% endif %}</span>
       <form action="/change" method="post">{{ hidden('remove_training') }}<input type="hidden" name="id" value="{{ item.id }}"><button>Odebrat</button></form></li>
     {% else %}<li>Bez výcviku.</li>{% endfor %}</ul>
   </div>
@@ -179,7 +194,7 @@
         <th>{{ employee_names.get(code, code) }}</th>
         <td><form class="actions" action="/change" method="post">{{ hidden('rank_patrol') }}
           <input type="hidden" name="code" value="{{ code }}">
-          <input aria-label="Číslo hodnosti hlídkaře {{ code }}" type="number" name="rank" min="1" max="99" value="{{ member.rank }}" required>
+          <input aria-label="Číslo hodnosti hlídkaře {{ employee_names.get(code, code) }}" type="number" name="rank" min="1" max="99" value="{{ member.rank }}" required>
           <span>{{ rank_name(member.rank) }}</span><button>Uložit</button>
         </form></td>
         <td>{% if code in staff %}V týmu{% else %}Mimo tým{% endif %}
@@ -194,7 +209,7 @@
             <button>{{ 'Zrušit vyřazení' if member.inactive_from else 'Vyřadit od ' ~ month }}</button>
           </form>
           {% endif %}
-          <form action="/change" method="post" data-delete-patrol="{{ code }}">{{ hidden('delete_patrol') }}
+          <form action="/change" method="post" data-delete-patrol="{{ employee_names.get(code, code) }}">{{ hidden('delete_patrol') }}
             <input type="hidden" name="code" value="{{ code }}"><button class="warn">Trvale smazat</button>
           </form>
         </div></td>
