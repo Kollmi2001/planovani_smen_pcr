@@ -101,6 +101,27 @@
   </div></div>
   {% else %}<p class="empty">Pro tento měsíc zatím není k dispozici potvrzený rozpis.</p>{% endif %}
 </section>
+{% if editable %}
+<section class="panel inner">
+  <h2>Náhradní volno za přesčas</h2>
+  <form class="fields" action="/change" method="post">{{ hidden('overtime_add') }}
+    <label>Hlídkař<select name="person">{{ staff_options() }}</select></label>
+    <label>Začátek<input type="datetime-local" name="overtime_start" required></label>
+    <label>Počet hodin<input name="overtime_hours" inputmode="decimal" placeholder="např. 4 nebo 7,5" required></label>
+    <button>Zapsat náhradní volno</button>
+  </form>
+  <ul class="entries">{% for entry in overtime_entries %}
+    <li>
+      <span>{{ (employee_names | default({})).get(entry.person, entry.person) }}
+        · {{ entry.start[:10] | datum }} · {{ entry.start[11:] }}–{{ '24:00' if entry.end[:10] != entry.start[:10] else entry.end[11:] }}
+        · {{ entry.minutes / 60 }} h</span>
+      <form action="/change" method="post">{{ hidden('overtime_remove') }}
+        <input type="hidden" name="id" value="{{ entry.id }}"><button>Odebrat a vrátit hodiny</button>
+      </form>
+    </li>
+  {% endfor %}</ul>
+</section>
+{% endif %}
 <section class="tools-grid" id="volno">
   <div class="panel inner">
     <h2>Požadované volno</h2>
@@ -185,6 +206,9 @@
     <label>Jméno hlídkaře<input name="name" maxlength="80" required></label>
     <label>Funkce<input name="role" maxlength="80"></label>
     <label>Číslo hodnosti<input type="number" name="rank" min="1" max="99" value="3" required></label>
+    <label>Počáteční zůstatek přesčasů [h]
+      <input name="overtime_hours" inputmode="decimal" value="0">
+    </label>
     <button>Přidat hlídkaře</button>
   </form>
   <div class="table-scroll"><table>
@@ -202,6 +226,12 @@
           {% if member.end_month %}<small> · výpomoc do {{ member.end_month }}</small>{% endif %}
         </td>
         <td><div class="actions">
+          <form class="actions" action="/change" method="post">{{ hidden('overtime_balance') }}
+            <input type="hidden" name="person" value="{{ code }}">
+            <label>Přesčasy [h]<input name="overtime_hours" inputmode="decimal"
+                  value="{{ overtime_balances.get(code, 0) }}" required></label>
+            <button>Uložit zůstatek</button>
+          </form>
           {% if member.inactive_from or code in staff %}
           <form action="/change" method="post">
             {{ hidden('restore_patrol' if member.inactive_from else 'archive_patrol') }}

@@ -83,6 +83,12 @@ def load_inputs(db, month):
             shift["pds"] = old.get("pds")
     leaves = [dict(row) for row in db.execute("SELECT * FROM leaves")]
     training = [dict(row) for row in db.execute("SELECT * FROM training ORDER BY start")]
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='overtime_leave'").fetchone():
+        leaves.extend(dict(row) for row in db.execute(
+            """SELECT person, start, end, substr(start, 1, 10) AS day, 'overtime' AS kind
+               FROM overtime_leave WHERE start < ? AND end > ?""",
+            ((last + timedelta(days=2)).isoformat(), (first - timedelta(days=1)).isoformat()),
+        ))
     return first, last, boundary, leaves, training
 
 
@@ -92,6 +98,12 @@ def unavailable(shift, person, active, leaves, training, boundary):
         return "mimo aktivní tým"
     for leave in leaves:
         if leave["person"] != person:
+            continue
+        if leave["kind"] == "overtime":
+            left = datetime.fromisoformat(leave["start"])
+            right = datetime.fromisoformat(leave["end"])
+            if start < right and left < end:
+                return "překryv s náhradním volnem"
             continue
         if leave["kind"] == "all":
             left = datetime.fromisoformat(leave["day"])

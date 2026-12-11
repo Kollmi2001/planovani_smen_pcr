@@ -19,6 +19,7 @@ from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill
 
 from planner import duty_members, PAIR_LABELS, pair_preference, pair_preferences
+from prescasy import change_overtime, initialize_overtime, overtime_view, set_balance
 from planner import TEAM, LABEL, MODES, bounds, generate, holiday, people, rank_name, report, roster_for, staff_for
 
 ROOT = Path(__file__).resolve().parent
@@ -132,6 +133,7 @@ def initialize():
         );
         """)
         db.execute("BEGIN IMMEDIATE")
+        initialize_overtime(db)
         if not any(row["name"] == "pds" for row in db.execute("PRAGMA table_info(shifts)")):
             db.execute("ALTER TABLE shifts ADD COLUMN pds TEXT")
         if db.execute("PRAGMA user_version").fetchone()[0] == 0:
@@ -275,7 +277,9 @@ def index(request: Request, month: str = MODEL, message: str = "", view: str = "
             (month+"-%", manager, user["user"]))]
         training = db.execute("SELECT * FROM training WHERE start LIKE ? ORDER BY start", (month+"-%",)).fetchall()
         display_names = employee_names(db)
+        overtime_balances, overtime_entries = overtime_view(db, month) if manager else ({}, [])
         return templates.TemplateResponse(request=request, name="index.html", context={
+            "overtime_balances": overtime_balances, "overtime_entries": overtime_entries,
             "month": month, "month_name": MONTHS[first.month-1].capitalize(), "year": first.year,
             "previous": str(first-timedelta(days=1))[:7], "following": str(first.replace(day=28)+timedelta(days=4))[:7],
             "weeks": Calendar().monthdatescalendar(first.year, first.month), "first": first,
@@ -385,6 +389,10 @@ def check_pair(pair, preferences):
 
 
 def apply_change(db, month, action, form, user, manager):
+    if action in ("overtime_balance", "overtime_add", "overtime_remove"):
+        if not manager:
+            raise ValueError("Přesčasy smí upravovat plánovač nebo administrátor.")
+        return change_overtime(db, month, action, form)
     leave_end = form.get("leave_end")
     if action == "leave" and leave_end:
         input_day(form["day"], month)
@@ -513,6 +521,14 @@ def apply_change(db, month, action, form, user, manager):
         db.execute("UPDATE months SET status=? WHERE month=?", (DRAFT, month))
     elif action != "confirm":
         raise ValueError("Neznámá změna.")
+    if action in ("shift", "pds", "swap"):
+        affected_days = {form.get(key) for key in ("day", "first_day", "second_day")}
+        checked = snapshot(db, month, settings, shifts_for(db, month))
+        for shift in checked["shifts"]:
+            if shift["day"] in affected_days and any(
+                "překryv s náhradním volnem" in issue for issue in shift["issues"]
+            ):
+                raise ValueError("Obsazení se překrývá s náhradním volnem.")
     db.execute("UPDATE months SET verified=? WHERE month=?", (now(), month))
     settings = db.execute("SELECT * FROM months WHERE month=?", (month,)).fetchone()
     if action == "confirm" or settings["status"] == FINAL:
@@ -552,6 +568,8 @@ def update_patrol(db, month, action, form):
                    (code, rank, month))
         db.execute("INSERT INTO employees(code,name,rank,role) VALUES (?,?,?,?)",
                    (code, name, rank_name(rank), role))
+        if form.get("overtime_hours"):
+            set_balance(db, code, form["overtime_hours"])
         return f"Hlídkař {name} přidán do týmu od {month}."
 
     code = form["code"].strip().upper()
@@ -590,6 +608,9 @@ def update_patrol(db, month, action, form):
     db.execute("DELETE FROM sessions WHERE user=?", (code,))
     db.execute("DELETE FROM pair_preferences WHERE first_code=? OR second_code=?", (code, code))
     db.execute("DELETE FROM employees WHERE code=?", (code,))
+    if db.execute("SELECT 1 FROM overtime_leave WHERE person=?", (code,)).fetchone():
+        raise ValueError("Hlídkař má evidované náhradní volno. Použijte Vyřadit.")
+    db.execute("DELETE FROM overtime_balances WHERE person=?", (code,))
     db.execute("DELETE FROM patrol WHERE code=?", (code,))
     return f"Hlídkař {code} trvale smazán."
 
