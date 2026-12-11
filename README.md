@@ -76,3 +76,41 @@ Když web běží na portu 8000, otevři druhý terminál:
 ```bash
 cloudflared tunnel --url http://127.0.0.1:8000
 ```
+
+## Záloha rozhraní i databáze
+
+Tento blok spusť ve složce projektu. Pokaždé vytvoří novou zálohu
+a vypíše její cestu. Databázi zkopíruje přes SQLite, takže ji můžeš
+zálohovat i za běhu webu. Před samotnou aktualizací web zastav.
+
+```bash
+backup_dir=$(mktemp -d "$HOME/rozpis-pred-upravou.XXXXXX") &&
+cp --parents app.py templates/index.html static/style.css "$backup_dir" &&
+.venv/bin/python - "$backup_dir" <<'BACKUP_PY'
+import sqlite3
+import sys
+from contextlib import closing
+from pathlib import Path
+from app import DB
+
+source = Path(DB).resolve()
+target = Path(sys.argv[1]) / "rozpis-zaloha.sqlite3"
+
+with closing(sqlite3.connect(source.as_uri() + "?mode=ro", uri=True)) as original:
+    with closing(sqlite3.connect(target)) as backup:
+        original.backup(backup)
+        if backup.execute("PRAGMA quick_check").fetchone()[0] != "ok":
+            raise SystemExit("Kontrola zálohy databáze selhala.")
+print(f"Hotovo. Záloha rozhraní i databáze: {target.parent}")
+BACKUP_PY
+```
+
+Dostupné zálohy od nejnovější vypíšeš takto:
+
+```bash
+ls -dt -- "$HOME"/rozpis-pred-upravou.*/
+```
+
+Pro návrat po změně vzhledu použij postup **Návrat k předchozí verzi**.
+Tím obnovíš soubory rozhraní a zachováš aktuálně zadané směny, volno a výcvik.
+Databázovou kopii `rozpis-zaloha.sqlite3` si nech pro případ obnovy dat.
