@@ -98,6 +98,24 @@ def add_monthly_grid(book, month, data, status, db, viewer, manager):
 
         for column, day in enumerate(days, 2):
             entries = sorted(events[person, day], key=lambda item: (not item[0], item[0]))
+            night_only = bool(entries) and all(item[2] == "N" for item in entries)
+            if night_only:
+                morning = next((end for start, end, _, _ in entries if start == "00:00"), "")
+                evening = next((start for start, end, _, _ in entries if end == "24:00"), "")
+                start_text, end_text = (morning, evening) if morning and evening else (evening, morning)
+                entries = [(start_text, end_text, "N", sum(item[3] for item in entries))]
+
+            def display_time(value):
+                if not value:
+                    return ""
+                hour, minute = value.split(":")
+                return f"{int(hour)},{minute}"
+
+            entries = [
+                (display_time(start), display_time(end), label, hours)
+                if label in ("HS", "N") else (start, end, label, hours)
+                for start, end, label, hours in entries
+            ]
             for offset in range(4):
                 cell = grid.cell(top + offset, column)
                 if offset == 3 and len(entries) == 1 and entries[0][3] is not None:
@@ -108,6 +126,8 @@ def add_monthly_grid(book, month, data, status, db, viewer, manager):
                         f"{item[offset]:.2f}" if isinstance(item[offset], (int, float))
                         else item[offset] or "" for item in entries
                     )
+                if night_only and offset == 2:
+                    cell.value = None
                 cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
                 cell.border = Border(left=border, right=border, bottom=border if offset == 3 else None)
                 label = entries[0][2] if offset == 2 and entries else None
