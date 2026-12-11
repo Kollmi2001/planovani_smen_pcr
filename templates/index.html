@@ -1,6 +1,16 @@
 <!doctype html>
 <html lang="cs">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{{ month_name }} {{ year }} · Rozpis hlídek</title><link rel="stylesheet" href="/static/style.css"></head>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{{ month_name }} {{ year }} · Rozpis hlídek</title><link rel="stylesheet" href="/static/style.css"><style>
+body:has(.leave-grid) #volno.tools-grid { grid-template-columns: minmax(0, 1fr); }
+body:has(.leave-grid) #volno > .panel { min-width: 0; }
+.leave-grid td span, .leave-grid-key span {
+    display: inline-block; font-weight: 700; border-radius: .25rem; padding: .12rem .32rem;
+}
+.leave-grid .lv-free, .leave-grid-key .lv-free { background: #ffdd73; color: #473000; }
+.leave-grid .lv-vacation, .leave-grid-key .lv-vacation { background: #b4232f; color: #fff; }
+.leave-grid .lv-training, .leave-grid-key .lv-training { background: #185ba5; color: #fff; }
+</style>
+</head>
 <body>
 {% set requested_section = request.query_params.get("sekce", "rozpis") %}
 {% set sections = [("rozpis", "Rozpis"), ("volno", "Volno"), ("hodiny", "Fond hodin")] %}
@@ -47,9 +57,9 @@
     <div class="meta"><span class="badge {{ 'final' if status == 'Potvrzený rozpis' else '' }}">{{ status }}</span>{% if data and data.verified %}<span>Ověřeno {{ data.verified[:10] | datum }} v {{ data.verified[11:16] }}</span>{% endif %}</div>
   </div>
   <div class="actions">
-    {% if data and not (role == "Hlídková služba" and view == "draft") %}<a class="button" href="/export?month={{ month }}&amp;view={{ view }}">Stáhnout Excel</a>{% endif %}
+    {% if data and not (role == "Hlídková služba" and view == "draft") %}{% if section == 'rozpis' %}{# export-only-on-schedule #}<a class="button" href="/export?month={{ month }}&amp;view={{ view }}">Stáhnout Excel</a>{% endif %}{% endif %}
     {% if editable %}
-    <form method="post" action="/change">{{ hidden('generate') }}<button {% if not settings.verified %}class="primary"{% endif %}>Generovat návrh</button></form>
+    {% if section == 'rozpis' %}{# generate-only-on-schedule #}<form method="post" action="/change">{{ hidden('generate') }}<button {% if not settings.verified %}class="primary"{% endif %}>Generovat návrh</button></form>{% endif %}
     {% if status == 'Návrh' %}
       <form method="post" action="/change"
         onsubmit="return window.confirm('Vymazat celé obsazení návrhu včetně zamčených směn?')">
@@ -143,6 +153,75 @@
   {% if section == 'volno' %}
 <div class="panel inner">
     <h2>Požadované volno</h2>
+{% if manager %}
+{% set days = weeks | sum(start=[]) | selectattr('month', 'equalto', first.month) | list %}
+{% set names = employee_names | default({}) %}
+{% set marks = {} %}
+{% for item in leaves %}
+  {% set key = (item.person, item.day) %}
+  {% set mark = 'D' if item.leave_type == 'vacation' else 'V' %}
+  {% set _ = marks.update({key: marks.get(key, '') + mark}) %}
+{% endfor %}
+{% for item in training %}
+  {% set key = (item.person, item.start[:10]) %}
+  {% set _ = marks.update({key: marks.get(key, '') + 'X'}) %}
+{% endfor %}
+{% set allow_leave = user.user == "admin" or (not settings.published and today <= settings.deadline) %}
+<form method="post" action="/change">
+  {{ hidden('leave_grid') }}
+  <p class="leave-grid-key">
+    <span class="lv-free">V · Volno</span>
+    <span class="lv-vacation">D · Dovolená</span>
+    <span class="lv-training">X · Výcvik</span>
+  </p>
+  {% if editable %}
+  <div class="fields">
+    <label>Co zapsat
+      <select name="grid_type">
+        {% if allow_leave %}
+        <option value="leave">V · Volno na celý den</option>
+        <option value="vacation">D · Dovolená na celý den</option>
+        {% endif %}
+        <option value="training">X · Výcvik 07:00–15:00</option>
+          <option value="remove_training_grid">Odebrat výcvik</option>
+      
+          {% if allow_leave %}
+          <option value="remove_leave_grid">Odebrat volno nebo dovolenou</option>
+          {% endif %}
+        </select>
+    </label>
+    <button class="primary">Uložit vybrané dny</button>
+  </div>
+  {% endif %}
+  {% if not allow_leave %}<p>Volno a dovolená jsou pro tento měsíc uzavřené.</p>{% endif %}
+  <div class="table-scroll">
+    <table class="leave-grid">
+      <thead><tr><th scope="col">Hlídkař</th>
+        {% for day in days %}<th scope="col">{{ day.day }}.</th>{% endfor %}
+      </tr></thead>
+      <tbody>{% for person in staff %}
+        {% set name = names.get(person, person) %}
+        <tr><th scope="row">{{ name }}</th>
+          {% for day in days %}
+          {% set current = marks.get((person, day.isoformat()), '') %}
+          <td class="{{ 'lv-weekend' if day.weekday() >= 5 }}">
+            {% if 'V' in current %}<span class="lv-free" title="Volno">V</span>{% endif %}
+            {% if 'D' in current %}<span class="lv-vacation" title="Dovolená">D</span>{% endif %}
+            {% if 'X' in current %}<span class="lv-training" title="Výcvik">X</span>{% endif %}
+            {% if editable and (not current or 'X' in current or (allow_leave and ('V' in current or 'D' in current))) %}
+            <input type="checkbox" name="grid_cell" value="{{ person }}|{{ day.isoformat() }}"
+                   aria-label="{{ name }} {{ day.day }}. {{ day.month }}.">
+            {% endif %}
+          </td>
+          {% endfor %}
+        </tr>
+      {% endfor %}</tbody>
+    </table>
+  </div>
+</form>
+{% endif %}
+{% if not manager %}
+
     {% if not settings.published and today <= settings.deadline and (staff if manager else user.user in staff) %}
     <form class="fields" action="/change" method="post">{{ hidden('leave') }}
       {% if manager %}<label>Hlídkař<select name="person">{{ staff_options() }}</select></label>{% endif %}
@@ -178,22 +257,13 @@
       </li>
       {% else %}<li>Bez nahlášeného volna.</li>{% endfor %}
     </ul>
-  </div>
+  
+{% endif %}
+</div>
 {% endif %}
   {% if editable %}
   {% if section == 'volno' %}
-<div class="panel inner">
-    <h2>Výcvik</h2><p>Výcvik trvá 8 hodin od zadaného začátku.</p>
-    <form class="fields" action="/change" method="post">{{ hidden('training') }}
-      <label>Hlídkař<select name="person">{{ staff_options() }}</select></label>
-      <label>Začátek<input type="datetime-local" name="start" required value="{{ month }}-01T08:00"></label>
-      <button>Přidat výcvik</button>
-    </form>
-    <ul class="entries">{% for item in training %}
-      <li><span><b>{{ employee_names.get(item.person, item.person) }}</b> · {{ item.start[:10] | datum }} · {{ item.start[11:] }}–{{ item.end[11:] }}{% if item.end[:10] != item.start[:10] %} (+1 den){% endif %}</span>
-      <form action="/change" method="post">{{ hidden('remove_training') }}<input type="hidden" name="id" value="{{ item.id }}"><button>Odebrat</button></form></li>
-    {% else %}<li>Bez výcviku.</li>{% endfor %}</ul>
-  </div>
+
 {% endif %}
   
   {% if section == 'sprava' %}

@@ -384,6 +384,65 @@ async def change(request: Request):
                 update_pair_preference(db, form)
                 return redirect_after_change(month, "Preference dvojice uložena.")
             ensure_month(db, month)
+            if action == "leave_grid":
+                if not manager:
+                    raise HTTPException(403, "Mřížku mění plánovač nebo administrátor.")
+                grid_type = form.get("grid_type")
+                if grid_type not in ("leave", "vacation", "training", "remove_leave_grid", "remove_training_grid"):
+                    raise ValueError("Vyberte typ záznamu.")
+                selected = set(form.getlist("grid_cell"))
+                if not selected or len(selected) > 31 * 250:
+                    raise ValueError("Vyberte dny, které chcete zapsat.")
+                if grid_type == "vacation":
+                    columns = {row["name"] for row in db.execute("PRAGMA table_info(leaves)")}
+                    if "leave_type" not in columns:
+                        raise ValueError("Tato verze databáze nerozlišuje dovolenou.")
+                for cell in sorted(selected):
+                    person, separator, day = cell.rpartition("|")
+                    if not separator or not person:
+                        raise ValueError("Neplatný výběr v mřížce.")
+                    input_day(day, month)
+                    if grid_type == "remove_training_grid":
+                        rows = db.execute(
+                            "SELECT id FROM training WHERE person=? AND substr(start, 1, 10)=?",
+                            (person, day),
+                        ).fetchall()
+                        if not rows:
+                            raise ValueError(f"Pro {day} není zadaný výcvik.")
+                        for row in rows:
+                            apply_change(db, month, "remove_training", {"id": row["id"]},
+                                         user["user"], manager)
+                        continue
+                    if grid_type == "remove_leave_grid":
+                        rows = db.execute(
+                            "SELECT kind FROM leaves WHERE person=? AND day=?",
+                            (person, day),
+                        ).fetchall()
+                        if not rows:
+                            raise ValueError(f"Pro {day} není zadané volno ani dovolená.")
+                        for row in rows:
+                            fields = {"person": person, "day": day, "kind": row["kind"]}
+                            apply_change(db, month, "remove_leave", fields, user["user"], manager)
+                        continue
+                    if grid_type == "training":
+                        fields = {"person": person, "start": day + "T07:00"}
+                        apply_change(db, month, "training", fields, user["user"], manager)
+                    else:
+                        if db.execute(
+                            "SELECT 1 FROM leaves WHERE person=? AND day=?", (person, day)
+                        ).fetchone():
+                            raise ValueError(f"Pro {day} už je zadané volno. Obnovte přehled.")
+                        fields = {"person": person, "day": day, "start_day": day,
+                                  "end_day": day, "day_to": day, "kind": "all"}
+                        if grid_type == "vacation":
+                            fields["leave_type"] = "vacation"
+                        apply_change(db, month, "leave", fields, user["user"], manager)
+                        if grid_type == "vacation":
+                            db.execute(
+                                "UPDATE leaves SET leave_type='vacation' WHERE person=? AND day=? AND kind='all'",
+                                (person, day),
+                            )
+                return redirect_after_change(month, f"Zapsáno položek: {len(selected)}.")
             message = apply_change(db, month, action, form, user["user"], manager)
         return redirect_after_change(month, message)
     except (ValueError, KeyError) as error:
@@ -448,7 +507,7 @@ def apply_change(db, month, action, form, user, manager):
         input_day(day, month)
         if person not in staff or kind not in (*LABEL, "all"):
             raise ValueError("Neplatný hlídkař nebo časový blok.")
-        if settings["published"] or demo_today() > leave_deadline(month):
+        if user != "admin" and (settings["published"] or demo_today() > leave_deadline(month)):
             raise ValueError("Hlášení volna je uzavřené. Po potvrzení změnu směny řeší plánovač.")
         if action == "leave":
             leave_type = form.get("leave_type", "request")

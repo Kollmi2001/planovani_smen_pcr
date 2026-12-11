@@ -111,3 +111,17 @@ dialog::backdrop { background: #15354099; }
 .section-nav a[aria-current="page"] { color: white; background: #173544; border-color: #173544; }
 .section-nav a:focus-visible { outline: 2px solid #007681; outline-offset: 2px; }
 .month-navigation { margin: .55rem 0; }
+
+.leave-grid { width: max-content; min-width: 100%; }
+.leave-grid th, .leave-grid td { min-width: 2rem; padding: .3rem; text-align: center; }
+.leave-grid th:first-child { position: sticky; left: 0; z-index: 1;
+    background: #e7eef0; text-align: left; min-width: 9rem; }
+.leave-grid td.lv-weekend { background: #f0f3f5; }
+.leave-grid input[type="checkbox"] { width: 1rem; height: 1rem; margin: .15rem; }
+.leave-grid-key { display: flex; flex-wrap: wrap; gap: .5rem; }
+.leave-grid-key span, .leave-grid td span {
+    display: inline-block; padding: .15rem .3rem; border-radius: .2rem; font-weight: 600;
+}
+.lv-free { background: #ffe6a3; color: #543800; }
+.lv-vacation { background: #f9ccce; color: #6f1620; }
+.lv-training { background: #d3e6fb; color: #153f6c; }
