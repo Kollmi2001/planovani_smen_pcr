@@ -576,6 +576,9 @@ def export(request: Request, month: str = MODEL, view: str = ""):
                       data["verified"], "; ".join(shift["issues"])])
         for column, fmt in ((2, "dd.mm.yyyy"), (4, "dd.mm.yyyy hh:mm"), (5, "dd.mm.yyyy hh:mm")):
             sheet.cell(sheet.max_row, column).number_format = fmt
+    from export_kalendar import add_monthly_grid
+    with database() as db:
+        add_monthly_grid(book, month, data, status, db, user["user"], user["user"] in ROLES)
     hours = book.create_sheet("Souhrn hodin")
     hours.append(["Hlídkař", "Hodnost", "Plánováno [h]", "Výcvik z toho [h]", "Fond [h]", "Rozdíl [h]", "Noční", "Víkendové", "Číslo hodnosti"])
     for row in data["summary"]:
@@ -593,6 +596,11 @@ def export(request: Request, month: str = MODEL, view: str = ""):
             cell.fill = PatternFill("solid", fgColor="173544")
             tab.column_dimensions[get_column_letter(cell.column)].width = width
     buffer = BytesIO()
+    monthly_grid = book["Měsíční přehled"]
+    for worksheet in list(book.worksheets):
+        if worksheet is not monthly_grid:
+            book.remove(worksheet)
+    book.active = monthly_grid
     book.save(buffer)
     return Response(buffer.getvalue(), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                     headers={"Content-Disposition": f'attachment; filename="rozpis-{month}.xlsx"'})
